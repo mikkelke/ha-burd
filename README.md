@@ -1,9 +1,11 @@
 # Burd Parcel Tracker
 
+<!-- ha-marketplace:exclude-start -->
 [![Release](https://img.shields.io/github/v/release/mikkelke/ha-burd.svg)](https://github.com/mikkelke/ha-burd/releases)
 [![Downloads](https://img.shields.io/github/downloads/mikkelke/ha-burd/total.svg)](https://github.com/mikkelke/ha-burd/releases)
 [![Marketplace](https://img.shields.io/badge/Marketplace-Custom-41BDF5.svg)](https://hacs.xyz)
 [![License](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
+<!-- ha-marketplace:exclude-end -->
 
 > 📦 Part of [**ha-parcel-integrations**](https://ha-parcel-integrations.github.io/), a family of package-tracking integrations for Home Assistant that all publish the same parcel format, statuses and events, so they plug into cross-carrier automations and the optional [Parcel Aggregator](https://github.com/ha-parcel-integrations/ha-parcel-aggregator). Browse the other carriers on the website.
 >
@@ -11,7 +13,7 @@
 
 A custom Home Assistant integration that tracks your [Burd](https://burd.dk) evening deliveries in Denmark. No account is needed: paste the Min levering link from the text message or e-mail Burd sends you, or enter the 18-digit shipment number.
 
-> ⚠️ **Pre-1.0 release.** Built from what Burd's own tracking pages read; no real shipment has been followed from registration to delivery yet. Anything the integration does not recognise — a status, a new field, a timestamp without a time zone, or a Min levering link for another shipment — logs one `WARNING` with a ready-made issue link instead of failing silently. Please [report it](https://github.com/mikkelke/ha-burd/issues/new?template=unrecognised_status.yml) when you see one.
+> ⚠️ **Pre-1.0 release.** A real parcel has been seen registered, received and delivered; out for delivery, a failed attempt and the delivery window have not been seen yet. Anything the integration does not recognise, or sees for the first time, logs one `WARNING` with a ready-made issue link instead of failing silently. Please [report it](https://github.com/mikkelke/ha-burd/issues/new?template=unrecognised_status.yml) when you see one.
 
 ## Contents
 
@@ -41,6 +43,7 @@ A custom Home Assistant integration that tracks your [Burd](https://burd.dk) eve
 - Summary sensors: incoming parcels, next delivery, recently delivered parcels
 - Read-only **Deliveries** calendar with the expected delivery windows
 - `burd.track_parcel` / `burd.untrack_parcel` services, so a dashboard button can add a parcel
+- A `contents` field on every parcel, set in your own words with the `burd.update_contents` service; a change shows at once, without contacting the carrier
 - Events + device triggers for no-code automations (parcel registered, status changed, delivered, delivery time changed)
 - Opt-in per-parcel status history
 - Manual refresh button and a diagnostic last-update sensor
@@ -50,6 +53,7 @@ A custom Home Assistant integration that tracks your [Burd](https://burd.dk) eve
 - Home Assistant 2025.12 or newer
 - A Burd shipment and its Min levering link (`https://k.burd.dk/f/…`) from Burd's text message or e-mail, or its 18-digit shipment number — no account needed
 
+<!-- ha-marketplace:exclude-start -->
 ## Installation
 
 ### Marketplace (recommended)
@@ -65,6 +69,7 @@ Restart Home Assistant if it asks you to.
 ### Manual
 
 Copy `custom_components/burd` into your `config/custom_components/` folder and restart Home Assistant.
+<!-- ha-marketplace:exclude-end -->
 
 ## Configuration
 
@@ -168,8 +173,9 @@ Every payload is the full normalised parcel plus the hub's `device_id`. Events a
 
 | Service | Fields | Description |
 |---|---|---|
-| `burd.track_parcel` | `tracking_code` | Start tracking a shipment; takes the Min levering link, the burd.dk tracking link or the shipment number |
+| `burd.track_parcel` | `tracking_code`, `contents` (optional) | Start tracking a shipment, optionally noting what is in it; takes the Min levering link, the burd.dk tracking link or the shipment number |
 | `burd.untrack_parcel` | `tracking_code` | Stop tracking a shipment; takes the same forms |
+| `burd.update_contents` | `tracking_code`, `contents` | Set what is in a parcel, tracked or not; takes the same forms, and an empty `contents` clears it |
 
 ## Examples
 

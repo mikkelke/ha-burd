@@ -8,6 +8,7 @@ from homeassistant.components.diagnostics import async_redact_data
 from homeassistant.core import HomeAssistant
 
 from . import BurdConfigEntry
+from .api import KNOWN_STATUS_KEYS
 
 # Diagnostics are pasted into public issues, so redact anything that
 # identifies a person, an address or a specific shipment — and the Min
@@ -21,8 +22,10 @@ TO_REDACT = {
     "barcode",
     "sender",
     "receiver",
+    "contents",
     "url",
     # raw dict
+    "id",
     "number",
     "companyName",
     "orderNumber",
@@ -35,6 +38,15 @@ async def async_get_config_entry_diagnostics(
 ) -> dict[str, Any]:
     """Return diagnostics for the Burd config entry."""
     coordinator = entry.runtime_data.coordinator
+    # A status field nobody has looked at yet stays in ``raw``, and could hold
+    # anything: show that it exists, not what it says.
+    to_redact = TO_REDACT | {
+        key
+        for parcel in [*(coordinator.data or []), *(coordinator.delivered or [])]
+        for status in parcel["raw"].get("statuses") or []
+        for key in status
+        if key not in KNOWN_STATUS_KEYS
+    }
 
     return {
         "entry_options": async_redact_data(dict(entry.options), TO_REDACT),
@@ -54,6 +66,6 @@ async def async_get_config_entry_diagnostics(
             ),
             "suspended": coordinator.update_interval is None,
         },
-        "incoming": async_redact_data(coordinator.data or [], TO_REDACT),
-        "delivered": async_redact_data(coordinator.delivered or [], TO_REDACT),
+        "incoming": async_redact_data(coordinator.data or [], to_redact),
+        "delivered": async_redact_data(coordinator.delivered or [], to_redact),
     }

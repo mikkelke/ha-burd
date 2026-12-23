@@ -13,9 +13,10 @@ filter, the one-shot warnings) is suite-wide machinery.
 
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, time, timedelta, tzinfo
 import logging
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from homeassistant.config_entries import ConfigEntry
 
@@ -30,6 +31,7 @@ from .const import (
 )
 
 CARRIER_NAME = "Burd"
+BURD_ZONE = ZoneInfo("Europe/Copenhagen")
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -67,8 +69,18 @@ _STATUS_MAP: dict[str, ParcelStatus] = {
 # than delivered (which the coordinator already skips on its own).
 FINAL_STATUS_TYPES = frozenset({"returntosender", "canceled"})
 
-# A few webshop ids whose title-cased form would be wrong.
-_SENDER_NAMES = {"postnord": "PostNord"}
+# Mapped from Burd's own status descriptions, not yet seen on a real parcel.
+_UNCONFIRMED_STATUS_TYPES = frozenset(
+    {
+        "notreceived",
+        "receivedflex",
+        "deliveryontheway",
+        "deliveryfailed",
+        "returntosender",
+        "canceled",
+    }
+)
+
 
 # Keys already warned about, so each one-shot warning fires once per session.
 _warned: set[str] = set()
@@ -98,6 +110,18 @@ def _status_key(code: str | None) -> str | None:
 def _warn_unmapped_status(code: str) -> None:
     """Log an unmapped carrier status once, with a copy-paste issue link."""
     warn_once("status:" + code, "status=%s → reported as 'unknown'", code)
+
+
+def warn_unconfirmed_status(code: str | None) -> None:
+    """Ask once for confirmation of a status type no real parcel has shown yet."""
+    key = _status_key(code)
+    if key in _UNCONFIRMED_STATUS_TYPES:
+        warn_once(
+            "confirm_status:" + key,
+            "status=%s seen for the first time, reported as '%s'; please confirm",
+            code,
+            _STATUS_MAP[key],
+        )
 
 
 def map_parcel_status(code: str | None) -> ParcelStatus:
@@ -233,17 +257,6 @@ def tracking_url(tracking_code: str | None) -> str | None:
     return TRACKING_URL.format(tracking_code=tracking_code)
 
 
-def sender_name(customer_id: str | None) -> str | None:
-    """Return a display name for Burd's webshop id (``proshop`` → ``Proshop``)."""
-    if not isinstance(customer_id, str) or not customer_id.strip():
-        return None
-    key = customer_id.strip()
-    known = _SENDER_NAMES.get(key.lower())
-    if known:
-        return known
-    return " ".join(word[:1].upper() + word[1:] for word in key.split())
-
-
 def is_final(raw: dict) -> tuple[bool, str | None]:
     """Whether the newest status is cancelled or returned, and when it was set."""
     ordered = _ordered_statuses(raw.get("statuses"))
@@ -251,6 +264,91 @@ def is_final(raw: dict) -> tuple[bool, str | None]:
         return False, None
     created, newest = ordered[-1]
     return _status_key(newest.get("statusType")) in FINAL_STATUS_TYPES, created
+
+
+def _moment(value: Any, zone: tzinfo) -> tuple[datetime, bool, str] | None:
+    """Return ``(aware datetime, date_only, text)`` for a carrier time, or ``None``.
+
+    A naive time or a bare date gets ``zone``; an aware time keeps its offset
+    and, when it came in as a string, its own spelling.
+    """
+    if isinstance(value, datetime):
+        parsed = value
+    elif isinstance(value, date):
+        moment = datetime.combine(value, time.min, tzinfo=zone)
+        return moment, True, moment.isoformat()
+    elif isinstance(value, str) and value:
+        try:
+            if len(value) == 10:
+                moment = datetime.combine(
+                    date.fromisoformat(value), time.min, tzinfo=zone
+                )
+                return moment, True, moment.isoformat()
+            parsed = datetime.fromisoformat(value)
+        except ValueError:
+            return None
+        if parsed.tzinfo:
+            return parsed, False, value
+    else:
+        return None
+    moment = parsed if parsed.tzinfo else parsed.replace(tzinfo=zone)
+    return moment, False, moment.isoformat()
+
+
+def _end_of_day(moment: datetime, zone: tzinfo) -> datetime:
+    local = moment.astimezone(zone)
+    return datetime.combine(local.date(), time(23, 59, 59), tzinfo=zone)
+
+
+def planned_window(
+    start: Any, end: Any, *, zone: tzinfo
+) -> tuple[str | None, str | None]:
+    """Return ``(planned_from, planned_to)`` in the canonical window shape.
+
+    ``start`` and ``end`` are ISO strings, dates or datetimes, or ``None``; an
+    epoch number must be converted first. A window
+    keeps both ends. One moment with a time ends at ``23:59:59`` the same local
+    day; a date covers ``00:00:00`` to ``23:59:59``; two dates run from the
+    first day's start to the last day's end. Equal values are one moment,
+    reversed values are swapped, and ``planned_to`` is never set without
+    ``planned_from``. ``zone`` is the carrier's own zone: it dates naive times
+    and bare dates and decides which day a moment ends on, so a ``Z`` moment
+    still ends on the carrier's local day. When nothing is left of that day
+    after the moment, there is no ``planned_to``.
+    """
+    first = _moment(start, zone)
+    last = _moment(end, zone)
+    if first is None:
+        first, last = last, None
+    if first is None:
+        return None, None
+
+    def closing(moment: tuple[datetime, bool, str]) -> datetime:
+        return _end_of_day(moment[0], zone) if moment[1] else moment[0]
+
+    if last is not None and closing(last) < first[0]:
+        first, last = last, first
+    if last is not None and closing(last) == first[0]:
+        last = None
+
+    if last is None:
+        end_of_day = _end_of_day(first[0], zone)
+        return first[2], end_of_day.isoformat() if end_of_day > first[0] else None
+    return first[2], closing(last).isoformat() if last[1] else last[2]
+
+
+_NO_WINDOW_STATUSES = frozenset(
+    {ParcelStatus.AT_PICKUP_POINT, ParcelStatus.RETURNING, ParcelStatus.DELIVERED}
+)
+
+
+def planned_for_status(
+    status: ParcelStatus, planned_from: str | None, planned_to: str | None
+) -> tuple[str | None, str | None]:
+    """Empty the delivery window once the parcel is at its destination or done."""
+    if status in _NO_WINDOW_STATUSES:
+        return None, None
+    return planned_from, planned_to
 
 
 def normalize_parcel(
@@ -265,10 +363,11 @@ def normalize_parcel(
     * The status is the newest entry's. An unmapped newest entry falls back to
       the newest one that maps, and only then to ``unknown``.
     * ``planned_from`` / ``planned_to`` are the Min levering window, only for
-      a parcel added with that link, and cleared once the shipment is
-      delivered, cancelled or returned.
+      a parcel added with that link.
     * ``receiver`` is always ``None``: Burd's only source for it is the
       Min levering reply, whose personal fields are never kept.
+    * ``contents`` is always ``None`` here; the coordinator overlays the
+      user's own text.
     """
     statuses = raw.get("statuses") or []
     descriptions = raw.get("descriptions") or {}
@@ -277,11 +376,9 @@ def normalize_parcel(
 
     status = ParcelStatus.UNKNOWN
     raw_status: str | None = None
-    current_type: str | None = None
     if ordered:
         newest = ordered[-1][1]
         raw_status = _status_text(newest, descriptions)
-        current_type = _status_key(newest.get("statusType"))
         status = map_parcel_status(newest.get("statusType"))
         if status is ParcelStatus.UNKNOWN:
             for _, entry in reversed(ordered[:-1]):
@@ -303,16 +400,10 @@ def normalize_parcel(
         )
 
     window = raw.get("timeWindow") or {}
-    planned_from = planned_to = None
-    if not delivered and current_type not in FINAL_STATUS_TYPES:
-        planned_from = to_utc_iso(window.get("start"), "timeWindow.start")
-        planned_to = to_utc_iso(window.get("end"), "timeWindow.end")
-        if (
-            planned_from
-            and planned_to
-            and parse_iso(planned_to) == parse_iso(planned_from)
-        ):
-            planned_to = None
+    planned = planned_window(window.get("start"), window.get("end"), zone=BURD_ZONE)
+    if planned[0] is None and any(window.values()):
+        warn_once("window_unreadable", "timeWindow holds no readable time (ignored)")
+    planned_from, planned_to = planned_for_status(status, *planned)
 
     customer_id = next(
         (e.get("customerId") for _, e in reversed(ordered) if e.get("customerId")),
@@ -322,8 +413,9 @@ def normalize_parcel(
     return {
         "carrier": CARRIER_NAME,
         "barcode": barcode,
-        "sender": raw.get("companyName") or sender_name(customer_id),
+        "sender": raw.get("companyName") or customer_id,
         "receiver": None,
+        "contents": None,
         "status": status,
         "raw_status": raw_status,
         "delivered": delivered,

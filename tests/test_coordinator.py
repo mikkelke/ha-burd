@@ -5,7 +5,7 @@ The parcel mapping itself is covered by ``test_parcels.py``.
 
 import asyncio
 from datetime import UTC, datetime, timedelta
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.update_coordinator import UpdateFailed
@@ -23,6 +23,7 @@ from custom_components.burd.const import (
     ParcelStatus,
 )
 from custom_components.burd.coordinator import BurdCoordinator
+from custom_components.burd.parcels import normalize_parcel
 
 from .payloads import (
     ACTIVE_CODE,
@@ -34,6 +35,7 @@ from .payloads import (
 )
 
 OTHER_CODE = "100000000000000003"
+COORDINATOR = "custom_components.burd.coordinator"
 
 
 def _entry_with(parcels: list[dict]) -> MockConfigEntry:
@@ -451,8 +453,8 @@ async def test_fires_delivery_time_changed_event(hass):
     await hass.async_block_till_done()
 
     assert len(events) == 1
-    assert events[0].data["old_planned_from"] == "2026-11-18T17:00:00+00:00"
-    assert events[0].data["new_planned_from"] == "2026-11-19T17:00:00+00:00"
+    assert events[0].data["old_planned_from"] == "2026-11-18T17:00:00Z"
+    assert events[0].data["new_planned_from"] == "2026-11-19T17:00:00Z"
 
 
 async def test_losing_the_eta_is_silent(hass):
@@ -615,3 +617,68 @@ async def test_final_codes_forgotten_when_untracked(hass):
     await coordinator._async_update_data()
 
     assert coordinator.final_codes == set()
+
+
+# ---------------------------------------------------------------------------
+# contents overlay
+# ---------------------------------------------------------------------------
+
+
+def _carrier_text(raw: dict, **kwargs) -> dict:
+    parcel = normalize_parcel(raw, **kwargs)
+    parcel["contents"] = "Carrier text"
+    return parcel
+
+
+async def test_user_contents_overlays_the_carrier_value(hass):
+    entry = _entry_with([{CONF_TRACKING_CODE: ACTIVE_CODE}])
+    entry.add_to_hass(hass)
+    client = AsyncMock()
+    client.async_get_parcel.return_value = active_sample()
+    coordinator = BurdCoordinator(hass, client, entry)
+
+    with patch(f"{COORDINATOR}.normalize_parcel", side_effect=_carrier_text):
+        data = await coordinator._async_update_data()
+        assert data[0]["contents"] == "Carrier text"
+
+        coordinator.contents_store.async_set(ACTIVE_CODE, "Running shoes")
+        data = await coordinator._async_update_data()
+        assert data[0]["contents"] == "Running shoes"
+
+        coordinator.contents_store.async_set(ACTIVE_CODE, None)
+        data = await coordinator._async_update_data()
+        assert data[0]["contents"] == "Carrier text"
+
+
+async def test_user_contents_is_keyed_on_the_requested_code(hass):
+    """A response carrying another number still finds the value stored for the code."""
+    entry = _entry_with([{CONF_TRACKING_CODE: ACTIVE_CODE}])
+    entry.add_to_hass(hass)
+    client = AsyncMock()
+    client.async_get_parcel.return_value = active_sample("100000000000000777")
+    coordinator = BurdCoordinator(hass, client, entry)
+    coordinator.contents_store.async_set(ACTIVE_CODE, "Running shoes")
+
+    data = await coordinator._async_update_data()
+
+    assert data[0]["barcode"] == "100000000000000777"
+    assert data[0]["contents"] == "Running shoes"
+
+
+async def test_user_contents_reaches_the_delivered_list_and_events(hass):
+    entry = _entry_with([{CONF_TRACKING_CODE: ACTIVE_CODE}])
+    entry.add_to_hass(hass)
+    client = AsyncMock()
+    coordinator = BurdCoordinator(hass, client, entry)
+    coordinator.contents_store.async_set(ACTIVE_CODE, "Running shoes")
+    delivered = []
+    hass.bus.async_listen(f"{DOMAIN}_parcel_delivered", lambda e: delivered.append(e))
+
+    client.async_get_parcel.return_value = active_sample(ACTIVE_CODE)
+    await coordinator._async_update_data()
+    client.async_get_parcel.return_value = delivered_sample(ACTIVE_CODE)
+    await coordinator._async_update_data()
+    await hass.async_block_till_done()
+
+    assert coordinator.delivered[0]["contents"] == "Running shoes"
+    assert delivered[0].data["contents"] == "Running shoes"

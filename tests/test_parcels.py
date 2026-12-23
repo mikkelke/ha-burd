@@ -5,7 +5,8 @@ These need no Home Assistant instance — the whole point of keeping
 rewrite per carrier) can be tested as plain functions.
 """
 
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
+from zoneinfo import ZoneInfo
 
 import pytest
 from pytest_homeassistant_custom_component.common import MockConfigEntry
@@ -27,7 +28,8 @@ from custom_components.burd.parcels import (
     map_parcel_status,
     normalize_parcel,
     parse_iso,
-    sender_name,
+    planned_for_status,
+    planned_window,
     sort_parcels_by_ts,
     to_utc_iso,
 )
@@ -124,8 +126,8 @@ def test_to_utc_iso_reads_naive_as_utc_and_warns_once(caplog):
 
 
 def test_to_utc_iso_unparseable_warns_with_field_name(caplog):
-    assert to_utc_iso("tomorrow", "timeWindow.start") is None
-    assert "unparseable timestamp in timeWindow.start" in caplog.text
+    assert to_utc_iso("tomorrow", "created") is None
+    assert "unparseable timestamp in created" in caplog.text
     assert "tomorrow" not in caplog.text
 
 
@@ -171,16 +173,8 @@ def test_build_history_falls_back_to_display_text_then_status_type():
 
 
 # ---------------------------------------------------------------------------
-# sender_name / is_final
+# is_final
 # ---------------------------------------------------------------------------
-
-
-def test_sender_name_title_cases_unknown_ids():
-    assert sender_name("proshop") == "Proshop"
-    assert sender_name("postnord") == "PostNord"
-    assert sender_name("coolshop.dk") == "Coolshop.dk"
-    assert sender_name("") is None
-    assert sender_name(None) is None
 
 
 def test_is_final_reads_the_newest_status():
@@ -200,6 +194,7 @@ CANONICAL_KEYS = [
     "barcode",
     "sender",
     "receiver",
+    "contents",
     "status",
     "raw_status",
     "delivered",
@@ -256,13 +251,17 @@ def test_capabilities_match_what_normalize_parcel_actually_returns():
         assert delivered["url"] is not None
     if "history" in CAPABILITIES:
         assert with_history["history"] is not None
+    if "contents" in CAPABILITIES:
+        assert any(
+            parcel["contents"] is not None for parcel in (delivered, active, pickup)
+        )
 
 
 def test_normalize_delivered_parcel():
     parcel = normalize_parcel(delivered_sample())
     assert parcel["carrier"] == "Burd"
     assert parcel["barcode"] == DELIVERED_CODE
-    assert parcel["sender"] == "Exampleshop"
+    assert parcel["sender"] == "exampleshop"
     assert parcel["receiver"] is None
     assert parcel["status"] == ParcelStatus.DELIVERED
     assert parcel["raw_status"] == "Delivered."
@@ -296,25 +295,73 @@ def test_normalize_active_parcel_has_the_min_levering_window():
     assert parcel["status"] == ParcelStatus.OUT_FOR_DELIVERY
     assert parcel["delivered"] is False
     assert parcel["sender"] == "Example Shop"
-    assert parcel["planned_from"] == "2026-11-18T17:00:00+00:00"
-    assert parcel["planned_to"] == "2026-11-18T21:00:00+00:00"
+    assert parcel["planned_from"] == "2026-11-18T17:00:00Z"
+    assert parcel["planned_to"] == "2026-11-18T21:00:00Z"
 
 
-def test_normalize_collapses_point_estimate_to_no_window_end():
+def test_normalize_stretches_a_point_estimate_to_the_end_of_the_day():
     raw = active_sample()
     raw["timeWindow"]["end"] = raw["timeWindow"]["start"]
     parcel = normalize_parcel(raw)
-    assert parcel["planned_from"] == "2026-11-18T17:00:00+00:00"
-    assert parcel["planned_to"] is None
+    assert parcel["planned_from"] == "2026-11-18T17:00:00Z"
+    assert parcel["planned_to"] == "2026-11-18T23:59:59+01:00"
 
 
-@pytest.mark.parametrize("final", ["canceled", "returnToSender"])
-def test_normalize_clears_the_window_once_final(final):
+def test_normalize_an_end_without_a_start_is_one_moment():
     raw = active_sample()
-    raw["statuses"].append(status(final, "2026-11-18T08:00:00Z"))
+    raw["timeWindow"]["start"] = None
+    parcel = normalize_parcel(raw)
+    assert parcel["planned_from"] == "2026-11-18T21:00:00Z"
+    assert parcel["planned_to"] == "2026-11-18T23:59:59+01:00"
+
+
+def test_normalize_warns_about_an_unreadable_window(caplog):
+    raw = active_sample()
+    raw["timeWindow"] = {"start": "this evening", "end": 17}
     parcel = normalize_parcel(raw)
     assert parcel["planned_from"] is None
     assert parcel["planned_to"] is None
+    assert "timeWindow holds no readable time" in caplog.text
+    assert "this evening" not in caplog.text
+
+
+def test_normalize_swaps_a_reversed_window():
+    raw = active_sample()
+    window = raw["timeWindow"]
+    window["start"], window["end"] = window["end"], window["start"]
+    parcel = normalize_parcel(raw)
+    assert parcel["planned_from"] == "2026-11-18T17:00:00Z"
+    assert parcel["planned_to"] == "2026-11-18T21:00:00Z"
+
+
+def test_normalize_reads_a_window_without_offset_as_danish_time():
+    raw = active_sample()
+    raw["timeWindow"] = {"start": "2026-11-18T17:00:00", "end": "2026-11-18T21:00:00"}
+    parcel = normalize_parcel(raw)
+    assert parcel["planned_from"] == "2026-11-18T17:00:00+01:00"
+    assert parcel["planned_to"] == "2026-11-18T21:00:00+01:00"
+
+
+@pytest.mark.parametrize("newest", ["returnToSender", "teleported"])
+def test_normalize_clears_the_window_of_a_returning_parcel(newest):
+    """The mapped status decides, also when the newest type is unknown."""
+    raw = active_sample()
+    raw["statuses"].append(status("returnToSender", "2026-11-18T08:00:00Z"))
+    raw["statuses"].append(status(newest, "2026-11-18T09:00:00Z"))
+    parcel = normalize_parcel(raw)
+    assert parcel["status"] == ParcelStatus.RETURNING
+    assert parcel["planned_from"] is None
+    assert parcel["planned_to"] is None
+
+
+@pytest.mark.parametrize("problem", ["canceled", "deliveryFailed"])
+def test_normalize_keeps_the_window_of_a_problem(problem):
+    raw = active_sample()
+    raw["statuses"].append(status(problem, "2026-11-18T08:00:00Z"))
+    parcel = normalize_parcel(raw)
+    assert parcel["status"] == ParcelStatus.PROBLEM
+    assert parcel["planned_from"] == "2026-11-18T17:00:00Z"
+    assert parcel["planned_to"] == "2026-11-18T21:00:00Z"
 
 
 def test_normalize_unmapped_newest_falls_back_to_history(caplog):
@@ -414,3 +461,107 @@ def test_delivered_filter_keeps_unparseable_timestamp():
     """Better to show a parcel with a broken date than to silently drop it."""
     parcels = [{"barcode": "WEIRD", "delivered_at": "nonsense"}]
     assert apply_delivered_filter(parcels, _entry("days", 7)) == parcels
+
+
+_AMS = ZoneInfo("Europe/Amsterdam")
+
+
+@pytest.mark.parametrize(
+    ("start", "end", "expected"),
+    [
+        (
+            "2026-04-29T13:00:00+02:00",
+            "2026-04-29T15:00:00+02:00",
+            ("2026-04-29T13:00:00+02:00", "2026-04-29T15:00:00+02:00"),
+        ),
+        (
+            "2026-04-29T13:00:00+02:00",
+            None,
+            ("2026-04-29T13:00:00+02:00", "2026-04-29T23:59:59+02:00"),
+        ),
+        (
+            "2026-04-29T13:00:00+02:00",
+            "2026-04-29T13:00:00+02:00",
+            ("2026-04-29T13:00:00+02:00", "2026-04-29T23:59:59+02:00"),
+        ),
+        (
+            "2026-04-29T13:00:00",
+            None,
+            ("2026-04-29T13:00:00+02:00", "2026-04-29T23:59:59+02:00"),
+        ),
+        (
+            "2026-04-29",
+            None,
+            ("2026-04-29T00:00:00+02:00", "2026-04-29T23:59:59+02:00"),
+        ),
+        (
+            date(2026, 4, 29),
+            date(2026, 4, 29),
+            ("2026-04-29T00:00:00+02:00", "2026-04-29T23:59:59+02:00"),
+        ),
+        (
+            "2026-04-29",
+            "2026-05-01",
+            ("2026-04-29T00:00:00+02:00", "2026-05-01T23:59:59+02:00"),
+        ),
+        (
+            "2026-04-29T15:00:00+02:00",
+            "2026-04-29T13:00:00+02:00",
+            ("2026-04-29T13:00:00+02:00", "2026-04-29T15:00:00+02:00"),
+        ),
+        (
+            None,
+            "2026-04-29T13:00:00+02:00",
+            ("2026-04-29T13:00:00+02:00", "2026-04-29T23:59:59+02:00"),
+        ),
+        (
+            datetime(2026, 4, 29, 13, 0),
+            datetime(2026, 4, 29, 15, 0),
+            ("2026-04-29T13:00:00+02:00", "2026-04-29T15:00:00+02:00"),
+        ),
+        (
+            "2026-04-29T23:30:00Z",
+            None,
+            ("2026-04-29T23:30:00Z", "2026-04-30T23:59:59+02:00"),
+        ),
+        (
+            "2026-04-29T13:00:00+02:00",
+            "2026-04-29",
+            ("2026-04-29T13:00:00+02:00", "2026-04-29T23:59:59+02:00"),
+        ),
+        (
+            "2026-04-29",
+            "2026-04-28T10:00:00+02:00",
+            ("2026-04-28T10:00:00+02:00", "2026-04-29T23:59:59+02:00"),
+        ),
+        (
+            "2026-04-29T23:59:59+02:00",
+            None,
+            ("2026-04-29T23:59:59+02:00", None),
+        ),
+        (None, None, (None, None)),
+        ("garbage", None, (None, None)),
+        (12, 13, (None, None)),
+    ],
+)
+def test_planned_window_shapes(start, end, expected):
+    assert planned_window(start, end, zone=_AMS) == expected
+
+
+@pytest.mark.parametrize(
+    "status",
+    [ParcelStatus.AT_PICKUP_POINT, ParcelStatus.RETURNING, ParcelStatus.DELIVERED],
+)
+def test_planned_for_status_empties_the_window(status):
+    assert planned_for_status(status, "a", "b") == (None, None)
+
+
+def test_planned_for_status_keeps_the_window_otherwise():
+    for current in (
+        ParcelStatus.REGISTERED,
+        ParcelStatus.IN_TRANSIT,
+        ParcelStatus.OUT_FOR_DELIVERY,
+        ParcelStatus.PROBLEM,
+        ParcelStatus.UNKNOWN,
+    ):
+        assert planned_for_status(current, "a", "b") == ("a", "b")

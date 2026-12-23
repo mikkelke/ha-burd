@@ -22,7 +22,7 @@ you act in one of these areas:
 | touch entities, sensors, config/options flow, coordinator, diagnostics, translations | *Home Assistant developer docs* (its table points on to the canonical HA page — don't rely on memory) |
 | add/rename a parcel field, a `ParcelStatus`, or a bus event; change the sort/first-refresh; touch unmapped-status logging | *Parcel contract* — exact key set, units, sort, events + suppression; `test_parcels.py::test_normalize_publishes_exactly_the_canonical_keys` guards the key set |
 | change which optional field this carrier populates vs. always returns `None` | Update `const.py`'s `CAPABILITIES` in the same commit — it feeds the comparison table on the docs site, so a field that starts (or stops) coming back non-null and isn't reflected there is a wrong claim on the website, not just a stale comment. If this carrier has more than one backend (a country-specific transport, not just a config option) with genuinely different field support, `CAPABILITIES` should be a `CAPABILITIES_BY_VARIANT` dict instead — one frozenset per backend, so a field only some backends populate doesn't get silently intersected away or overclaimed for the rest. A field you could not verify (no real parcel yet) goes in `PENDING_CAPABILITIES` instead of being left out — the site then says "awaiting data" rather than claiming the API never exposes it; move it into `CAPABILITIES` once confirmed |
-| ship anything while below 1.0.0 (unconfirmed data) | *Pre-1.0 releases* — one-shot WARNINGs for every guessed shape/code |
+| ship anything that rests on unconfirmed data | *Unconfirmed data* — one-shot WARNINGs for every guessed shape/code |
 | consider "fixing" a lint/pattern the skill flags (poll interval, inline client, sync requests) | *Deliberate skill divergences* — likely intentional, don't re-flag |
 | commit, bump, tag, release, or write release notes; add a feature without a test | *Workflow / Commits / Versioning / Testing* |
 
@@ -38,83 +38,64 @@ you act in one of these areas:
 - **Events and `_known_state` are built from the unfiltered delivered list.**
   The "keep N days / N parcels" option only trims `coordinator.delivered`; a
   parcel it leaves out must still fire `_parcel_delivered`.
-- **The optional pickup-point summaries are a pair.** A carrier that can tell
-  a parcel is destined for a pickup point exposes
-  `en_route_to_pickup_point` for `pickup is true` before it arrives; one that
-  can reach `ParcelStatus.AT_PICKUP_POINT` also exposes `awaiting_pickup`.
+- **The pickup-point summaries are a pair.** A carrier that can deliver to a
+  pickup point or locker exposes both `en_route_to_pickup_point` and
+  `awaiting_pickup`, even before a real parcel has shown the status or flag
+  (they read 0 until then; record it in `PENDING_*`). A carrier without pickup
+  points exposes neither and keeps `pickup` constantly False.
   See *Parcel contract* in `CONVENTIONS.md`. Say "pickup point", not
   "ServicePoint"/"parcel shop"/"locker", for the generic concept; the
   example carrier demonstrates both canonical sensors.
 
 ## Carrier-specific notes
 
-Code-based, one shipment per tracked line, single hub. Pre-1.0: built from
-what Burd's own tracking pages read; no real shipment has been followed end
-to end yet, so every field shape is unconfirmed.
+Code-based, one shipment per tracked line, single hub. Pre-1.0: one real
+parcel has shown registered, received and delivered; out for delivery, a
+failed attempt, the delivery window and the rest are unconfirmed.
 
 **The token.** A tracked shipment is `{tracking_code, token?}` in the entry
 options; `tracking_code` is always the shipment number. The token comes from
 the recipient's Min levering link and opens their name, address, phone and
-e-mail (and lets anyone reschedule the delivery), so it is a code that opens
-something: it never reaches `raw`, attributes, events, logs or diagnostics
-(`token` is redacted). `api.py` reads only the barcode, `companyName` and
-`destination.timeWindow` from that reply and drops the rest before returning;
-a network error on that call is re-raised as `BurdApiError` carrying only the
-exception type, because aiohttp's message includes the URL and the token is a
-path segment. It is case-sensitive: `normalize_token` trims and never
-re-cases. Home Assistant records every service call's data, so the README
-says so instead of promising the link is nowhere. A token-less
-`track_parcel` for a number that is already tracked never drops a saved
-token; only an options-flow edit removes one.
+e-mail (and lets anyone reschedule the delivery), so it never reaches `raw`,
+attributes, events, logs or diagnostics. The recipient's details in that
+reply are dropped in `api.py`, the one exception to "`raw` is never trimmed".
+A network error on the lookup is re-raised with only its type, because
+aiohttp's message includes the URL and with it the token. The token is
+case-sensitive and never re-cased. A `track_parcel` without a token never
+drops a saved one; only an options-flow edit does.
 
-**Input.** `parse_tracking_input` takes the Min levering link
-(`k.burd.dk/f/<token>`, also `k.burd.dk/<token>` and its `confirmed`/`e/`
-routes), the burd.dk tracking link (`/track?code=<number>`),
-`NUMBER/TOKEN` (what the options form shows for a token line), a number, or
-a bare token. A token is looked up once before it is saved, to learn its
-number; an unknown or expired one is refused (`not_recognised`), and
-`NUMBER/TOKEN` must agree (`token_mismatch`). A number is never looked up:
-Burd answers "unknown" until the webshop registers the shipment, which is no
-reason to refuse it. A bare value that is not number-like is tried as a token
-and kept as a number when Burd does not know it as one, so a non-digit
-number still works. A saved token is answered from the options without a
-lookup (`async_resolve_known`), so editing and untracking keep working after
-the link expires.
+**Input.** A Min levering link, a burd.dk tracking link, `NUMBER/TOKEN`, a
+number or a bare token; every service takes the same forms. A token is looked
+up once before it is saved, and an unknown one is refused. A number is never
+looked up: Burd does not know it until the webshop registers the shipment,
+which is no reason to refuse it. A saved token is answered from the options,
+so editing and untracking keep working after the link expires.
 
-**Status.** The status is the newest entry by `created` (Burd's list order is
-not relied on); an unmapped newest type falls back to the newest one that
-maps, with a one-shot warning. Status types are compared case-insensitively
-(the list spells them camelCase, the labels endpoint PascalCase).
-`notReceived` (Burd did not get it from the webshop today) is `registered`,
-not `problem`: the shipment is simply not handed over yet. `receivedFlex`
-(moved to another evening) is `in_transit`. `deliveryFailed` and `canceled`
-are `problem`, `returnToSender` is `returning`. `raw_status` and history
-text are Burd's own label for the type from the labels endpoint, in Danish
-when Home Assistant runs in Danish and English otherwise, cached per webshop
-for the session (a failed labels call falls back to the type and is retried
-next poll). Timestamps are read as UTC; one without an offset is read as UTC
-and warned about once by field name.
+**A failed token lookup never costs the statuses.** The parcel keeps the last
+window and shop name that lookup gave (none after a restart), so a short
+outage does not fire a delivery-time change when it ends. A 429 still backs
+off the whole poll.
 
-**One-shot WARNINGs (pre-1.0).** All go through `parcels.warn_once` with the
-issue-template link, field names and codes only: an unmapped status, a
-status-entry field outside `api.KNOWN_STATUS_KEYS` (the field is dropped
-from `raw`, so an unseen field such as a driver position never reaches the
-recorder), a status entry that is not an object, a `timeWindow` field other
-than `start`/`end` or a `timeWindow` that is not an object, a timestamp
-without an offset or one that does not parse, and a Min levering link that
-points at another shipment number (its window is then ignored).
+**Status.** The newest entry by time decides; an unmapped newest type falls
+back to the newest one that maps. `notReceived` (Burd did not get it from the
+webshop today) is `registered`, not `problem`: it is simply not handed over
+yet. `receivedFlex` (moved to another evening) is `in_transit`. `canceled` is
+`problem` and so keeps its window, as the contract says. `raw_status` is
+Burd's own label, Danish when Home Assistant runs in Danish, else English.
+
+**One-shot WARNINGs.** Every guess asks for confirmation once, with keys and
+codes only: each status type in `parcels._UNCONFIRMED_STATUS_TYPES`, the first
+delivery window, a `destinationType` other than `home`, a status list inside
+an object, and any field or timestamp shape not handled. Remove a type from
+the set once a real parcel has shown it.
 
 **Fields that are `None` on purpose** (agrees with `CAPABILITIES`):
-`receiver` (its only source is the Min levering reply, whose personal fields
-are never kept), `weight`, `dimensions`, `pickup_point` (Burd publishes
-none of them), and `pickup` is always `False`. `sender` is `companyName`
-from the Min levering reply, else the webshop id title-cased (`proshop` →
-`Proshop`, with a small override map in `parcels._SENDER_NAMES`).
-`planned_from`/`planned_to` are the Min levering `timeWindow` and stay in
-`PENDING_CAPABILITIES` until a real link shows one; they are cleared once
-the shipment is delivered, cancelled or returned. A shipment tracked by
-number alone has no window, so it polls on the hot tier as soon as it is out
-for delivery. `destinationType` is kept in `raw` and not interpreted.
+`receiver`, `weight`, `dimensions` and `pickup_point`; `pickup` is always
+`False`. `sender` is the shop name from the Min levering reply, else the
+webshop id exactly as Burd sends it. `contents` is only ever the user's own
+text. `planned_from`/`planned_to` need the Min levering link and stay in
+`PENDING_CAPABILITIES` until a real link shows a window; a shipment tracked by
+number alone polls on the hot tier as soon as it is out for delivery.
 
 **No pickup-point summaries.** Burd delivers to the door, no status maps to
 `at_pickup_point` and `pickup` is never set, so this repo deliberately has
@@ -193,8 +174,8 @@ follows from the carrier, not from taste:
 - **Account-based** — the account feed distinguishes them, so derive it and
   never ask the user. A shipment matching neither side logs a one-shot
   warning and defaults to incoming rather than disappearing from every list.
-  References: `ha-ppl-cz` (one call, split on a field), `ha-dhl-nl` (a
-  separate "sent" endpoint).
+  That is either one call split on a direction field, or a separate "sent"
+  endpoint.
 - **Account-less** — the payload cannot reveal it (the user's own parcel and
   a stranger's look alike, and there is no account identity to compare a
   party against), so the **user declares it per parcel**: two menu entries in
@@ -202,7 +183,7 @@ follows from the carrier, not from taste:
   `track_parcel`. Store it as `CONF_DIRECTION` on the `CONF_PARCELS` dicts,
   defaulting to incoming, so entries written before the option existed need no
   migration. Re-filing a code under the other direction moves it instead of
-  erroring — that is the correction path. Reference: `ha-packeta`.
+  erroring — that is the correction path.
   **Never infer direction from free-text event wording**: a handover sentence
   that happens to name the drop-off point is not a structured field, says
   nothing before handover, and silently ties the split to one locale.
@@ -219,6 +200,43 @@ and both new lists in `diagnostics.py`. The aggregator needs no change — it
 buckets on the sensor suffix and the event prefix. Also set
 `directions: incoming+outgoing` for the carrier in the docs site's
 `data/carriers.yml`.
+
+## Parcel contract: window, pickup and the sensors
+
+The rules for when each parcel field is filled or emptied are in the suite's
+`PARCEL_CONTRACT.md`. `parcels.py` carries two helpers that keep a
+normaliser to them, and `tests/test_contract.py` runs the contract's checks
+over every normalised sample; add a sample there when a new shape appears.
+
+- `planned_window(start, end, *, zone)` builds `planned_from` / `planned_to`:
+  a window keeps both ends, one moment with a time ends at `23:59:59` the same
+  day, a date is `00:00:00`–`23:59:59`, two dates span first to last day.
+  `zone` is the carrier's own zone for naive times and bare dates.
+- `planned_for_status(status, planned_from, planned_to)` empties the window at
+  `at_pickup_point`, `returning` and `delivered`.
+
+The template's `is_pickup` is left out: Burd has no pickup points.
+
+`delivered` is `status is DELIVERED`, plus `RETURNING` only when the carrier
+reports the parcel back at the sender. An explicit delivered signal from the
+carrier (flag, timestamp or status) maps to `DELIVERED` even over
+`AT_PICKUP_POINT`, because a collected parcel is delivered (a signal that
+already fires on drop-off at the point does not count); on a `RETURNING`
+parcel it counts only as evidence of delivery at the sender. `next_delivery` skips a parcel whose
+window has ended, and `en_route_to_pickup_point` leaves out `returning`.
+
+## Calendar: whole days are all-day events
+
+`calendar.py` turns a `00:00:00`–`23:59:59` window (one day or several) into an
+all-day event on dates, the end date being the day after the last day, as
+Home Assistant expects. It checks the window's own offset first (a carrier's
+local or naive wall clock), then Home Assistant's zone (a window sent in UTC).
+Any other window, including a moment stretched to `23:59:59`, stays timed, and
+a moment without an end still gets one hour. Once an event can be on dates,
+compare it through `start_datetime_local` / `end_datetime_local`, never
+`start` / `end`: a date does not compare with a datetime.
+
+The event title is `contents`, else `sender`, else the barcode fallback.
 
 ## Tracking-code validation
 
@@ -301,7 +319,8 @@ status Burd corrects shortly after. Diagnostics count both sets under
 | `sensor.py` / `button.py` / `calendar.py` / `device_trigger.py` | no |
 | `device.py` (shared device-info helper) | no |
 | `diagnostics.py` | partly (`TO_REDACT`) |
-| `services.py` (`track_parcel` / `untrack_parcel`, account-less only) | no |
+| `contents.py` (`clean_contents`, `join_contents`, `normalize_code`, `ContentsStore`) | no — identical in every carrier |
+| `services.py` (`track_parcel` / `untrack_parcel`, account-less only; `update_contents` in every build) | no |
 
 `parcels.py` is deliberately free of I/O and HA objects so the per-carrier part
 stays unit-testable without Home Assistant. Config: `ConfigEntry.runtime_data`
@@ -312,6 +331,50 @@ loop (one bad parcel doesn't fail the poll) but **not** around the whole update
 `icons.json`, translated units, `_attr_attribution`, `_unrecorded_attributes` on
 anything with a parcel list or `raw`. Over-redact diagnostics — they get pasted
 into public issues.
+
+## Parcel contents
+
+`contents` is a short string describing what is in the parcel, right after
+`receiver` in every normaliser, `None` when unknown, never `""`. Three rules:
+
+- **Precedence**: user > carrier > `None`. The user's value (set with
+  `update_contents`, or the optional `contents` field on `track_parcel`) beats a
+  label the user gave the parcel in the carrier's own account, which beats the
+  carrier's own item text. `normalize_parcel` stays pure and fills only the last
+  two, through `clean_contents` / `join_contents`; the coordinator overlays the
+  user's value straight after normalising, before sorting, events and the
+  delivered split, keyed on the code the parcel was requested with (the barcode
+  on an account feed).
+- **A change never polls the carrier.** The coordinator keeps
+  `_parcel_codes` (`id(parcel)` -> that key) and `_carrier_contents`
+  (`id(parcel)` -> what the carrier itself said, taken before the overlay), both
+  rebuilt every poll. `async_reapply_contents()` is a sync callback: it builds
+  new dicts (Home Assistant's states hold the old ones, so an in-place change is
+  never published) with the carrier's `contents` for every parcel in every list
+  the coordinator publishes (`data`, `delivered`, and `outgoing` / `delivered_outgoing` where the
+  carrier has them), overlays the store again and calls
+  `async_update_listeners()` once. `update_contents` and the already-tracked
+  branch of `track_parcel` call it, without `await`, only when the store reports
+  a change. A carrier that fills `contents` itself must keep that value
+  surviving a cleared user value; a newly tracked code still refreshes through
+  the options listener.
+- **Several accounts** (credentials build): `update_contents` stores in, and
+  re-applies on, every loaded entry whose `coordinator.known_codes` holds the
+  code; none knows it and more than one is loaded raises, unless
+  `config_entry_id` names the entry.
+- **Storage** is one `Store` per config entry (`ContentsStore`, key
+  `<domain>.contents.<entry_id>`, 200 codes, oldest dropped first). Nothing goes
+  into `options`, so the options flow, its reload and any migration are never
+  involved. `untrack_parcel` drops a code's value, `async_remove_entry` the file.
+- **Capability**: declare `"contents"` in `CAPABILITIES` only where the carrier
+  itself fills it (a user label counts); user-supplied text alone is not one.
+  A carrier's generic text ("Consumer goods") maps to `None`: pass a
+  `CONTENTS_FILLER` frozenset of casefolded strings to `clean_contents` rather
+  than filtering by hand. The carrier's own field stays untouched in `raw`.
+
+`contents` is free text about what someone bought: it is in `TO_REDACT`, and no
+test or fixture carries a real value. A change to `contents` alone fires no
+event.
 
 ## Running tests
 
