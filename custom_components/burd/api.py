@@ -12,8 +12,8 @@ The contract the coordinator relies on:
 * lets ``aiohttp.ClientError`` from the status call propagate untouched.
 
 The raw dict is assembled here, not passed through: ``statuses`` is Burd's
-status list with only the fields this integration knows, ``descriptions`` is
-Burd's own text for the status types in it, and ``timeWindow`` /
+status list as sent, ``descriptions`` is Burd's own text for the status types
+in it, and ``timeWindow`` /
 ``companyName`` come from the Min levering reply when the parcel was added
 with that link. Everything else in the Min levering reply (the recipient's
 name, address, phone and e-mail) is dropped before this module returns.
@@ -28,14 +28,12 @@ from typing import Any
 import aiohttp
 
 from .const import LABELS_API_URL, STATUS_API_URL, TOKEN_API_URL
-from .parcels import warn_once
+from .parcels import warn_once, warn_unconfirmed_status
 
 _LOGGER = logging.getLogger(__name__)
 
 # Fields of one status entry this integration has seen named by Burd's own
-# pages. Any other field is dropped from ``raw`` and named once in a warning,
-# so a new field (a driver's position, a photo link) never reaches events or
-# the recorder before someone has looked at it.
+# pages. Any other field stays in ``raw`` and is named once in a warning.
 KNOWN_STATUS_KEYS = frozenset(
     {
         "statusType",
@@ -94,6 +92,10 @@ class BurdApiClient:
         self._session = session
         self._language = "da" if language.lower().startswith("da") else "en"
         self._labels: dict[str, dict[str, str]] = {}
+        # Last Min levering reply per token, so a failed lookup does not make
+        # the delivery window vanish and then "change" when it comes back.
+        self._token_info: dict[str, BurdTokenInfo] = {}
+        self._failing_tokens: set[str] = set()
 
     async def _get_json(
         self, url: str, params: dict[str, str] | None = None
@@ -121,6 +123,11 @@ class BurdApiClient:
         if payload is None:
             return None
         if isinstance(payload, dict) and isinstance(payload.get("events"), list):
+            warn_once(
+                "events_envelope",
+                "status list arrived inside an object (keys: %s); please confirm",
+                ", ".join(sorted(payload)),
+            )
             payload = payload["events"]
         if not isinstance(payload, list):
             raise BurdApiError("unexpected body (not a status list)")
@@ -133,10 +140,17 @@ class BurdApiClient:
             if unknown:
                 warn_once(
                     "status_keys:" + ",".join(unknown),
-                    "status entry fields not handled yet (dropped): %s",
+                    "status entry fields not handled yet: %s",
                     ", ".join(unknown),
                 )
-            statuses.append({k: v for k, v in item.items() if k in KNOWN_STATUS_KEYS})
+            warn_unconfirmed_status(item.get("statusType"))
+            if item.get("destinationType") not in (None, "home"):
+                warn_once(
+                    "destination_type",
+                    "destinationType is something other than 'home'; please confirm "
+                    "where Burd delivers this parcel",
+                )
+            statuses.append(item)
         return statuses or None
 
     async def async_resolve_token(self, token: str) -> BurdTokenInfo | None:
@@ -174,12 +188,43 @@ class BurdApiClient:
                     ", ".join(unknown),
                 )
             window = {k: v for k, v in window.items() if k in KNOWN_WINDOW_KEYS}
+        if window and any(window.values()):
+            warn_once(
+                "confirm_window",
+                "first delivery window seen (fields: %s); please confirm it matches "
+                "the one on Burd's page",
+                ", ".join(sorted(k for k, v in window.items() if v)),
+            )
         company = payload.get("companyName")
         return BurdTokenInfo(
             barcode=str(barcode),
             time_window=window or None,
             company_name=company if isinstance(company, str) and company else None,
         )
+
+    async def _async_token_info(self, token: str) -> BurdTokenInfo | None:
+        """Resolve ``token``, falling back to its last reply when Burd fails.
+
+        A 429 still propagates: it has to back off the whole poll.
+        """
+        try:
+            info = await self.async_resolve_token(token)
+        except BurdApiError as err:
+            if err.status_code == 429:
+                raise
+            _LOGGER.log(
+                logging.DEBUG if token in self._failing_tokens else logging.WARNING,
+                "Burd delivery window lookup failed, keeping the last known one: %s",
+                err,
+            )
+            self._failing_tokens.add(token)
+            return self._token_info.get(token)
+        self._failing_tokens.discard(token)
+        if info is None:
+            self._token_info.pop(token, None)
+        else:
+            self._token_info[token] = info
+        return info
 
     async def async_get_labels(self, customer_id: str) -> dict[str, str]:
         """Return Burd's own text per status type for this webshop.
@@ -236,7 +281,7 @@ class BurdApiClient:
             }
             raw["descriptions"] = {k: v for k, v in labels.items() if k in present}
         if token:
-            info = await self.async_resolve_token(token)
+            info = await self._async_token_info(token)
             if info is not None and info.barcode != number:
                 warn_once(
                     "token_mismatch",

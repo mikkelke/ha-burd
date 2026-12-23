@@ -12,11 +12,17 @@ from .payloads import ACTIVE_CODE, DELIVERED_CODE, TOKEN, active_sample
 async def test_diagnostics_redacts_and_counts(hass):
     """Diagnostics get pasted into public issues — nothing identifying may survive."""
     raw = active_sample()
+    raw["statuses"][0]["driverPhone"] = "12345678"
     entry = MagicMock()
     entry.options = {"parcels": [{"tracking_code": ACTIVE_CODE, "token": TOKEN}]}
     entry.runtime_data.coordinator.current_tier_minutes = 15
     entry.runtime_data.coordinator.update_interval = timedelta(minutes=15)
-    entry.runtime_data.coordinator.data = [normalize_parcel(raw, include_history=True)]
+    entry.runtime_data.coordinator.data = [
+        {
+            **normalize_parcel(raw, include_history=True),
+            "contents": "Running shoes",
+        }
+    ]
     entry.runtime_data.coordinator.delivered = []
     entry.runtime_data.coordinator.delivered_codes = {DELIVERED_CODE}
     entry.runtime_data.coordinator.final_codes = {"100000000000000003"}
@@ -34,11 +40,21 @@ async def test_diagnostics_redacts_and_counts(hass):
         "suspended": False,
     }
     text = repr(result)
-    for secret in (ACTIVE_CODE, TOKEN, "ORD-0001", "Example Shop", "exampleshop"):
+    for secret in (
+        ACTIVE_CODE,
+        TOKEN,
+        "ORD-0001",
+        "Example Shop",
+        "exampleshop",
+        "status-id-",
+        "Running shoes",
+        "12345678",
+    ):
         assert secret not in text
     # non-identifying fields survive, or the diagnostics would be useless
     parcel = result["incoming"][0]
     assert parcel["status"] == "out_for_delivery"
+    assert parcel["raw"]["statuses"][0]["driverPhone"] == "**REDACTED**"
     assert parcel["raw"]["statuses"][0]["statusType"] == "registered"
     assert parcel["raw"]["timeWindow"]["start"] == "2026-11-18T17:00:00Z"
 

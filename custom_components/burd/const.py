@@ -33,7 +33,15 @@ PLATFORMS = [Platform.BUTTON, Platform.CALENDAR, Platform.SENSOR]
 # subset of this — it exists so a typo in CAPABILITIES fails a test instead of
 # silently dropping a carrier off a table on the docs site.
 KNOWN_CAPABILITIES = frozenset(
-    {"weight", "dimensions", "delivery_window", "pickup_point", "url", "history"}
+    {
+        "weight",
+        "dimensions",
+        "delivery_window",
+        "pickup_point",
+        "url",
+        "history",
+        "contents",
+    }
 )
 
 # Every value not listed here comes back as a literal ``None`` from
@@ -46,6 +54,7 @@ KNOWN_CAPABILITIES = frozenset(
 #   "pickup_point"      never: Burd delivers to the door only
 #   "url"               the burd.dk tracking page for the number
 #   "history"           the status list arrives in the same response
+#   "contents"          never: only the user's own text fills it
 CAPABILITIES = frozenset({"url", "history"})
 
 # Fields whose support is not confirmed yet — typically a carrier built without
@@ -105,6 +114,7 @@ MY_DELIVERY_URL = "https://k.burd.dk/f/{token}"
 CONF_PARCELS = "parcels"
 CONF_TRACKING_CODE = "tracking_code"
 CONF_TOKEN = "token"
+CONF_CONTENTS = "contents"
 
 # Delivered-parcels retention: keep delivered parcels visible for the last N
 # days, or keep only the N most recent — identical across the suite.

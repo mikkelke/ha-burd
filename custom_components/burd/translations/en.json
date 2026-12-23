@@ -96,6 +96,10 @@
         "tracking_code": {
           "name": "Link or shipment number",
           "description": "The Min levering link from Burd's message, or the 18-digit shipment number. Home Assistant stores the data of every service call, including the link; add the parcel in the integration options if you do not want that."
+        },
+        "contents": {
+          "name": "Contents",
+          "description": "What is in the parcel, in your own words. Calling this again for a tracked parcel replaces it; an empty text clears it."
         }
       }
     },
@@ -106,6 +110,20 @@
         "tracking_code": {
           "name": "Link or shipment number",
           "description": "The Min levering link or shipment number to stop tracking."
+        }
+      }
+    },
+    "update_contents": {
+      "name": "Update parcel contents",
+      "description": "Set what is in a parcel, in your own words, by its Min levering link or shipment number. An empty text clears it.",
+      "fields": {
+        "tracking_code": {
+          "name": "Link or shipment number",
+          "description": "The Min levering link or shipment number of the parcel."
+        },
+        "contents": {
+          "name": "Contents",
+          "description": "What is in the parcel, in your own words. An empty text clears it."
         }
       }
     }

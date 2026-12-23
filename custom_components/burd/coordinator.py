@@ -14,7 +14,7 @@ import logging
 
 import aiohttp
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
@@ -36,6 +36,7 @@ from .const import (
     STAGGER_MINUTES,
     ParcelStatus,
 )
+from .contents import ContentsStore
 from .parcels import (
     apply_delivered_filter,
     is_final,
@@ -103,6 +104,12 @@ def _hottest_tier_minutes(active_parcels: list[dict], now: datetime) -> int | No
     return MID_INTERVAL_MINUTES
 
 
+# Home Assistant floors the loop time when it schedules a refresh, so a poll
+# aimed exactly at an anchor can fire up to a second early, land just outside
+# the quiet window and reschedule itself for the same anchor in a tight loop.
+_ANCHOR_SLACK = timedelta(seconds=2)
+
+
 def _next_update_interval(
     now: datetime, tier_minutes: int | None, entry_id: str
 ) -> timedelta | None:
@@ -118,12 +125,12 @@ def _next_update_interval(
         return None
 
     if _in_quiet_window(now):
-        return _next_anchor(now) - now
+        return _next_anchor(now) - now + _ANCHOR_SLACK
 
     stagger = timedelta(minutes=_stagger_minutes(entry_id))
     candidate = now + timedelta(minutes=tier_minutes) + stagger
     if _in_quiet_window(candidate):
-        return _next_anchor(now) - now
+        return _next_anchor(now) - now + _ANCHOR_SLACK
     return candidate - now
 
 
@@ -159,7 +166,15 @@ class BurdCoordinator(DataUpdateCoordinator[list[dict]]):
             update_interval=timedelta(minutes=HOT_INTERVAL_MINUTES),
         )
         self._client = client
+        self.contents_store = ContentsStore(hass, entry.entry_id)
         self.delivered: list[dict] = []
+        # id(published parcel) -> the code it was requested with: the contents
+        # store is keyed on that, and a response may carry another barcode or
+        # none at all. Rebuilt every poll.
+        self._parcel_codes: dict[int, str] = {}
+        # id(published parcel) -> the contents the carrier itself reported,
+        # kept so a re-apply can fall back to it once the user's text is gone.
+        self._carrier_contents: dict[int, str | None] = {}
         # tracking_code -> last successful raw payload, so a transient fetch
         # failure or a not-found blip keeps the parcel visible instead of
         # dropping its sensor. Lives for the integration's lifetime (resets on
@@ -200,6 +215,40 @@ class BurdCoordinator(DataUpdateCoordinator[list[dict]]):
         self._cached_device_id: str | None = None
         # Timestamp of the last successful poll (diagnostic sensor).
         self.last_success_time: datetime | None = None
+
+    def _apply_contents(self, parcel: dict, code: object) -> dict:
+        """Put the user's own contents text over the carrier's, when there is one."""
+        user_value = self.contents_store.get(code)
+        if user_value is not None:
+            parcel["contents"] = user_value
+        return parcel
+
+    @callback
+    def async_reapply_contents(self) -> None:
+        """Re-read the contents store into the published parcels, without a poll.
+
+        Publishes new dicts: Home Assistant's current states hold the old ones,
+        so changing those in place would look like no change at all.
+        """
+        codes: dict[int, str] = {}
+        carrier_contents: dict[int, str | None] = {}
+
+        def reapplied(parcels: list[dict]) -> list[dict]:
+            fresh = []
+            for parcel in parcels:
+                code = self._parcel_codes.get(id(parcel), parcel.get("barcode") or "")
+                carrier_value = self._carrier_contents.get(id(parcel))
+                copy = self._apply_contents({**parcel, "contents": carrier_value}, code)
+                codes[id(copy)] = code
+                carrier_contents[id(copy)] = carrier_value
+                fresh.append(copy)
+            return fresh
+
+        self.data = reapplied(self.data or [])
+        self.delivered = reapplied(self.delivered)
+        self._parcel_codes = codes
+        self._carrier_contents = carrier_contents
+        self.async_update_listeners()
 
     @property
     def current_tier_minutes(self) -> int | None:
@@ -360,7 +409,7 @@ class BurdCoordinator(DataUpdateCoordinator[list[dict]]):
             raise UpdateFailed("Burd unreachable for all tracked parcels")
 
         include_history = self._include_history
-        entries = [
+        normalized = [
             (
                 code,
                 normalize_parcel(
@@ -369,6 +418,15 @@ class BurdCoordinator(DataUpdateCoordinator[list[dict]]):
             )
             for code, raw in raws_by_code.items()
         ]
+        # Taken before the user's text goes on top, so clearing it later can
+        # restore what the carrier said.
+        self._carrier_contents = {
+            id(parcel): parcel.get("contents") for _, parcel in normalized
+        }
+        entries = [
+            (code, self._apply_contents(parcel, code)) for code, parcel in normalized
+        ]
+        self._parcel_codes = {id(parcel): code for code, parcel in entries}
         active = [parcel for _, parcel in entries if not parcel["delivered"]]
         delivered = [parcel for _, parcel in entries if parcel["delivered"]]
         # Rebuilt fresh from this cycle's data — a code whose payload just

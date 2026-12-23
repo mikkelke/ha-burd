@@ -14,6 +14,7 @@ from .payloads import (
     DELIVERED_CODE,
     TOKEN,
     labels_reply,
+    status,
     status_reply,
     token_reply,
 )
@@ -133,7 +134,7 @@ async def test_get_parcel_returns_none_for_an_empty_list():
     assert await client.async_get_parcel(ACTIVE_CODE) is None
 
 
-async def test_statuses_accept_an_events_envelope():
+async def test_statuses_accept_an_events_envelope(caplog):
     client = BurdApiClient(
         _session(
             _routes(
@@ -148,9 +149,64 @@ async def test_statuses_accept_an_events_envelope():
     )
     raw = await client.async_get_parcel(ACTIVE_CODE)
     assert len(raw["statuses"]) == 4
+    assert "inside an object (keys: events)" in caplog.text
 
 
-async def test_unknown_status_fields_are_dropped_and_named_once(caplog):
+@pytest.mark.parametrize(
+    ("code", "reported"),
+    [
+        ("notReceived", "registered"),
+        ("receivedFlex", "in_transit"),
+        ("deliveryOnTheWay", "out_for_delivery"),
+        ("deliveryFailed", "problem"),
+        ("returnToSender", "returning"),
+        ("canceled", "problem"),
+    ],
+)
+async def test_unconfirmed_statuses_ask_once_for_confirmation(caplog, code, reported):
+    reply = [status(code, "2026-11-18T08:00:00Z", number=ACTIVE_CODE)]
+    client = BurdApiClient(
+        _session(_routes(**{"/TrackAndTraceStatuses": (200, reply)}))
+    )
+    await client.async_get_parcel(ACTIVE_CODE)
+    await client.async_get_parcel(ACTIVE_CODE)
+    assert caplog.text.count(f"status={code} seen for the first time") == 1
+    assert f"reported as '{reported}'" in caplog.text
+    assert "issues/new?template=unrecognised_status.yml" in caplog.text
+
+
+async def test_confirmed_shapes_do_not_warn(caplog):
+    reply = [
+        status(code, "2026-11-18T08:00:00Z", number=ACTIVE_CODE)
+        for code in ("registered", "received", "delivered")
+    ]
+    client = BurdApiClient(
+        _session(_routes(**{"/TrackAndTraceStatuses": (200, reply)}))
+    )
+    await client.async_get_parcel(ACTIVE_CODE)
+    assert caplog.text == ""
+
+
+async def test_another_destination_type_asks_for_confirmation(caplog):
+    reply = status_reply(ACTIVE_CODE)
+    reply[0]["destinationType"] = "Testvej shop"
+    client = BurdApiClient(
+        _session(_routes(**{"/TrackAndTraceStatuses": (200, reply)}))
+    )
+    await client.async_get_parcel(ACTIVE_CODE)
+    assert "destinationType is something other than 'home'" in caplog.text
+    assert "Testvej" not in caplog.text
+
+
+async def test_the_first_window_asks_for_confirmation(caplog):
+    client = BurdApiClient(_session(_routes()))
+    await client.async_resolve_token(TOKEN)
+    await client.async_resolve_token(TOKEN)
+    assert caplog.text.count("first delivery window seen (fields: end, start)") == 1
+    assert "17:00" not in caplog.text
+
+
+async def test_unknown_status_fields_stay_in_raw_and_are_named_once(caplog):
     reply = status_reply(ACTIVE_CODE)
     for entry in reply:
         entry["driverPosition"] = {"lat": 55.123, "lon": 12.456}
@@ -161,7 +217,7 @@ async def test_unknown_status_fields_are_dropped_and_named_once(caplog):
 
     raw = await client.async_get_parcel(ACTIVE_CODE)
 
-    assert all("driverPosition" not in entry for entry in raw["statuses"])
+    assert all("driverPosition" in entry for entry in raw["statuses"])
     assert caplog.text.count("driverPosition") == 1
     assert "a status entry is not an object" in caplog.text
     assert "55.123" not in caplog.text
@@ -205,17 +261,59 @@ async def test_status_network_error_propagates():
 
 async def test_token_network_error_hides_the_url():
     """aiohttp's message can carry the URL, and the token is part of it."""
-    client = BurdApiClient(
-        _session(
-            _routes(
-                **{"/UIReschedulingInfo/": aiohttp.ClientError(f"failed for /{TOKEN}")}
-            )
-        )
-    )
+    error = aiohttp.ClientError(f"failed for /{TOKEN}")
+    client = BurdApiClient(_session(_routes(**{"/UIReschedulingInfo/": error})))
     with pytest.raises(BurdApiError) as err:
-        await client.async_get_parcel(ACTIVE_CODE, TOKEN)
+        await client.async_resolve_token(TOKEN)
     assert TOKEN not in str(err.value)
     assert err.value.__cause__ is None
+
+
+@pytest.mark.parametrize("failure", [(503, None), TimeoutError()])
+async def test_a_failed_token_lookup_keeps_the_statuses(caplog, failure):
+    client = BurdApiClient(_session(_routes(**{"/UIReschedulingInfo/": failure})))
+    raw = await client.async_get_parcel(ACTIVE_CODE, TOKEN)
+    await client.async_get_parcel(ACTIVE_CODE, TOKEN)
+    assert len(raw["statuses"]) == 4
+    assert raw["timeWindow"] is None
+    warnings = [r for r in caplog.records if "window lookup failed" in r.message]
+    assert [r.levelname for r in warnings if r.levelname == "WARNING"] == ["WARNING"]
+    assert TOKEN not in caplog.text
+
+
+async def test_each_failing_token_warns_once(caplog):
+    other = "Tk9fT3RoZXJUb2tlbg"
+    routes = {f"/UIReschedulingInfo/{other}": (503, None), **_routes()}
+    client = BurdApiClient(_session(routes))
+    for _ in range(2):
+        await client.async_get_parcel(ACTIVE_CODE, other)
+        await client.async_get_parcel(ACTIVE_CODE, TOKEN)
+    failures = [r for r in caplog.records if "window lookup failed" in r.message]
+    assert [r.levelname for r in failures if r.levelname == "WARNING"] == ["WARNING"]
+
+
+async def test_a_failed_token_lookup_keeps_the_last_known_window():
+    routes = _routes()
+    client = BurdApiClient(_session(routes))
+    before = await client.async_get_parcel(ACTIVE_CODE, TOKEN)
+    routes["/UIReschedulingInfo/"] = (503, None)
+    during = await client.async_get_parcel(ACTIVE_CODE, TOKEN)
+    assert during["timeWindow"] == before["timeWindow"]
+    assert during["companyName"] == "Example Shop"
+
+    routes["/UIReschedulingInfo/"] = (400, None)
+    expired = await client.async_get_parcel(ACTIVE_CODE, TOKEN)
+    assert expired["timeWindow"] is None
+    routes["/UIReschedulingInfo/"] = (503, None)
+    assert (await client.async_get_parcel(ACTIVE_CODE, TOKEN))["timeWindow"] is None
+
+
+async def test_a_rate_limited_token_lookup_still_backs_off():
+    limited = (429, None, {"Retry-After": "60"})
+    client = BurdApiClient(_session(_routes(**{"/UIReschedulingInfo/": limited})))
+    with pytest.raises(BurdApiError) as err:
+        await client.async_get_parcel(ACTIVE_CODE, TOKEN)
+    assert err.value.status_code == 429
 
 
 async def test_resolve_token_returns_barcode_window_and_shop():

@@ -26,7 +26,8 @@ def status(
         "barcode": number,
         "orderNumber": "ORD-0001",
         "customerId": customer_id,
-        "destinationType": "address",
+        "destinationType": "home",
+        "id": f"status-id-{status_type}",
     }
 
 

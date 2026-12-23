@@ -96,6 +96,10 @@
         "tracking_code": {
           "name": "Link eller forsendelsesnummer",
           "description": "Min levering-linket fra Burds besked, eller det 18-cifrede forsendelsesnummer. Home Assistant gemmer dataene fra hvert tjenestekald, også linket; tilføj pakken via integrationens indstillinger, hvis du ikke ønsker det."
+        },
+        "contents": {
+          "name": "Indhold",
+          "description": "Hvad der er i pakken, med dine egne ord. Hvis du kalder den igen for en fulgt pakke, erstattes indholdet; en tom tekst rydder det."
         }
       }
     },
@@ -106,6 +110,20 @@
         "tracking_code": {
           "name": "Link eller forsendelsesnummer",
           "description": "Min levering-linket eller forsendelsesnummeret, der ikke længere skal spores."
+        }
+      }
+    },
+    "update_contents": {
+      "name": "Opdater pakkens indhold",
+      "description": "Angiv med dine egne ord, hvad der er i en pakke, via Min levering-linket eller forsendelsesnummeret. En tom tekst rydder indholdet.",
+      "fields": {
+        "tracking_code": {
+          "name": "Link eller forsendelsesnummer",
+          "description": "Pakkens Min levering-link eller forsendelsesnummer."
+        },
+        "contents": {
+          "name": "Indhold",
+          "description": "Hvad der er i pakken, med dine egne ord. En tom tekst rydder det."
         }
       }
     }
