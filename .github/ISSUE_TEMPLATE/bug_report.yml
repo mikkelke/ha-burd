@@ -3,7 +3,7 @@ description: Report a bug in the Burd integration
 title: "[Bug]: "
 labels: ["bug"]
 assignees:
-  - mikkelke
+  - peter-mdf
 body:
   - type: markdown
     attributes:

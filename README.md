@@ -1,8 +1,8 @@
 # Burd Parcel Tracker
 
 <!-- ha-marketplace:exclude-start -->
-[![Release](https://img.shields.io/github/v/release/mikkelke/ha-burd.svg)](https://github.com/mikkelke/ha-burd/releases)
-[![Downloads](https://img.shields.io/github/downloads/mikkelke/ha-burd/total.svg)](https://github.com/mikkelke/ha-burd/releases)
+[![Release](https://img.shields.io/github/v/release/ha-parcel-integrations/ha-burd.svg)](https://github.com/ha-parcel-integrations/ha-burd/releases)
+[![Downloads](https://img.shields.io/github/downloads/ha-parcel-integrations/ha-burd/total.svg)](https://github.com/ha-parcel-integrations/ha-burd/releases)
 [![Marketplace](https://img.shields.io/badge/Marketplace-Custom-41BDF5.svg)](https://hacs.xyz)
 [![License](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 <!-- ha-marketplace:exclude-end -->
@@ -13,7 +13,7 @@
 
 A custom Home Assistant integration that tracks your [Burd](https://burd.dk) evening deliveries in Denmark. No account is needed: paste the Min levering link from the text message or e-mail Burd sends you, or enter the 18-digit shipment number.
 
-> ⚠️ **Pre-1.0 release.** A real parcel has been seen registered, received and delivered; out for delivery, a failed attempt and the delivery window have not been seen yet. Anything the integration does not recognise, or sees for the first time, logs one `WARNING` with a ready-made issue link instead of failing silently. Please [report it](https://github.com/mikkelke/ha-burd/issues/new?template=unrecognised_status.yml) when you see one.
+> ⚠️ **Pre-1.0 release.** A real parcel has been seen registered, received and delivered; out for delivery, a failed attempt and the delivery window have not been seen yet. Anything the integration does not recognise, or sees for the first time, logs one `WARNING` with a ready-made issue link instead of failing silently. Please [report it](https://github.com/ha-parcel-integrations/ha-burd/issues/new?template=unrecognised_status.yml) when you see one.
 
 ## Contents
 
@@ -60,9 +60,9 @@ A custom Home Assistant integration that tracks your [Burd](https://burd.dk) eve
 
 Click the button below to open this repository in the Marketplace, then install **Burd**:
 
-[![Open your Home Assistant instance and open a repository inside the Marketplace.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=mikkelke&repository=ha-burd&category=integration)
+[![Open your Home Assistant instance and open a repository inside the Marketplace.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=ha-parcel-integrations&repository=ha-burd&category=integration)
 
-Or add it by hand: in the Marketplace, choose the three-dot menu → **Custom repositories**, add `https://github.com/mikkelke/ha-burd` as an **Integration** and install **Burd**.
+Or add it by hand: in the Marketplace, choose the three-dot menu → **Custom repositories**, add `https://github.com/ha-parcel-integrations/ha-burd` as an **Integration** and install **Burd**.
 
 Restart Home Assistant if it asks you to.
 
@@ -200,7 +200,7 @@ logger:
 
 - **A parcel shows `unknown`** — Burd does not know the number yet (the webshop has not registered the shipment), or the number is wrong. It picks up automatically once Burd has it. A parcel coming from abroad can only be tracked once Burd has received it.
 - **No delivery window** — only a parcel added by its Min levering link has one. Re-add it with the link to get it.
-- **The log says "Unrecognised Burd data"** — please [open an issue](https://github.com/mikkelke/ha-burd/issues/new?template=unrecognised_status.yml) with the logged line so the integration can handle it.
+- **The log says "Unrecognised Burd data"** — please [open an issue](https://github.com/ha-parcel-integrations/ha-burd/issues/new?template=unrecognised_status.yml) with the logged line so the integration can handle it.
 
 ## Related integrations
 

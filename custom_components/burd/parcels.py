@@ -41,9 +41,7 @@ _LOGGER = logging.getLogger(__name__)
 #
 # The ``?template=`` parameter matters: without it the link opens a blank form,
 # and the report comes back missing the version and the log line we need.
-NEW_ISSUE_URL = (
-    "https://github.com/mikkelke/ha-burd/issues/new?template=unrecognised_status.yml"
-)
+NEW_ISSUE_URL = "https://github.com/ha-parcel-integrations/ha-burd/issues/new?template=unrecognised_status.yml"
 
 # Burd's status types, lower-cased: the status list spells them camelCase,
 # the labels endpoint PascalCase, so every lookup is case-insensitive.
