@@ -111,6 +111,11 @@ def test_to_utc_iso_keeps_offsets():
         to_utc_iso("2026-11-17T20:41:08+01:00", "created")
         == "2026-11-17T20:41:08+01:00"
     )
+    # Burd's own shape: seven fractional digits.
+    assert (
+        to_utc_iso("2026-11-17T19:41:08.1234567Z", "created")
+        == "2026-11-17T19:41:08.123456+00:00"
+    )
     assert to_utc_iso(None, "created") is None
     assert to_utc_iso(17, "created") is None
 
