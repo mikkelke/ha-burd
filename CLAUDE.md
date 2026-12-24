@@ -59,6 +59,8 @@ the recipient's Min levering link and opens their name, address, phone and
 e-mail (and lets anyone reschedule the delivery), so it never reaches `raw`,
 attributes, events, logs or diagnostics. The recipient's details in that
 reply are dropped in `api.py`, the one exception to "`raw` is never trimmed".
+`orderNumber` on each status entry stays in `raw` by the maintainer's
+decision; only diagnostics redacts it.
 A network error on the lookup is re-raised with only its type, because
 aiohttp's message includes the URL and with it the token. The token is
 case-sensitive and never re-cased. A `track_parcel` without a token never
@@ -302,12 +304,6 @@ A carrier that genuinely throttles or soft-bans traffic harder than the 429
 backoff handles is a documented, local divergence from this in that one
 repo's own `CLAUDE.md` — not a generator flag.
 
-**Local divergence: cancelled and returned shipments stop too.** A code whose
-newest status is `canceled` or `returnToSender` is skipped from the fetch
-like a delivered one once `FINAL_GRACE_HOURS` (24 h) have passed since Burd
-set that status (`coordinator._final_codes`; a status without a timestamp
-counts from when it was first seen, `_final_seen`). It is also left out of
-the tier, so it never keeps the hub polling on its own. The grace covers a
 **Local divergence: the parcels are fetched one at a time.** Burd answers a
 quick run of lookups with a 429 that carries no `Retry-After`, so
 `_async_poll` awaits the parcels in sequence, `REQUEST_SPACING_SECONDS` apart,
@@ -316,6 +312,12 @@ breaks the loop, since the limit is per caller and the parcels left would only
 be refused too. The labels lookup lets a 429 through for the same reason
 instead of swallowing it.
 
+**Local divergence: cancelled and returned shipments stop too.** A code whose
+newest status is `canceled` or `returnToSender` is skipped from the fetch
+like a delivered one once `FINAL_GRACE_HOURS` (24 h) have passed since Burd
+set that status (`coordinator._final_codes`; a status without a timestamp
+counts from when it was first seen, `_final_seen`). It is also left out of
+the tier, so it never keeps the hub polling on its own. The grace covers a
 status Burd corrects shortly after. Diagnostics count both sets under
 `skipped_from_fetch`.
 

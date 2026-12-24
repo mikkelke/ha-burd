@@ -93,11 +93,11 @@ The link carries a token that opens your Min levering page, with your name, addr
 
 Open **Configure** on the integration entry:
 
-| Section | Option | Default | Description |
+| Menu | Option | Default | Description |
 |---|---|---|---|
-| Parcels | Add / remove | — | Manage the tracked shipments, one per line. A shipment added by link shows as `NUMBER/TOKEN`. Changes apply immediately, no restart. |
-| Delivered parcels | Filter by / amount | last 7 days | How long delivered parcels stay visible on the delivered sensor. |
-| Parcel history | Include status history | off | Adds a `history` attribute per parcel with each status update. |
+| Parcels | Links or shipment numbers | — | The tracked shipments, one per line. Add a line to track a shipment, delete one to stop. A shipment added by link shows as `NUMBER/TOKEN`. Changes apply immediately, no restart. |
+| Settings | Delivered parcels: filter by / amount | last 7 days | How long delivered parcels stay visible on the delivered sensor. |
+| Settings | Include status history | off | Adds a `history` attribute per parcel with each status update. |
 
 Polling isn't one of these settings: the integration polls on a dynamic,
 status-driven schedule with nothing to configure.
