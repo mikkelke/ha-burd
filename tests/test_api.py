@@ -387,6 +387,13 @@ async def test_labels_failure_is_not_cached_and_falls_back_to_nothing():
     assert len(calls) == 2
 
 
+async def test_labels_429_backs_off_the_poll():
+    client = BurdApiClient(_session(_routes(**{"/Descriptions": (429, None)})))
+    with pytest.raises(BurdApiError) as err:
+        await client.async_get_labels(CUSTOMER_ID)
+    assert err.value.status_code == 429
+
+
 async def test_labels_skip_malformed_rows():
     reply = [*labels_reply(), "row", {"statusType": "Odd"}, {"description": "x"}]
     client = BurdApiClient(_session(_routes(**{"/Descriptions": (200, reply)})))

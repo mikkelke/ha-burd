@@ -12,6 +12,7 @@ from homeassistant.helpers.update_coordinator import UpdateFailed
 import pytest
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
+from custom_components.burd import coordinator as coordinator_module
 from custom_components.burd.api import BurdApiError
 from custom_components.burd.const import (
     CONF_DELIVERED_FILTER_AMOUNT,
@@ -226,8 +227,8 @@ async def test_delivered_code_forgotten_when_untracked(hass):
     assert coordinator.delivered_codes == set()
 
 
-async def test_update_fetches_parcels_concurrently(hass):
-    """All tracked parcels go out in one gather, not one-by-one."""
+async def test_update_fetches_parcels_one_at_a_time(hass):
+    """Burd answers a burst with a 429, so the parcels never go out together."""
     entry = _entry_with(
         [{CONF_TRACKING_CODE: ACTIVE_CODE}, {CONF_TRACKING_CODE: DELIVERED_CODE}]
     )
@@ -248,7 +249,45 @@ async def test_update_fetches_parcels_concurrently(hass):
     coordinator = BurdCoordinator(hass, client, entry)
 
     await coordinator._async_update_data()
-    assert peak == 2
+    assert peak == 1
+
+
+async def test_update_pauses_between_the_parcels(hass, monkeypatch):
+    entry = _entry_with(
+        [{CONF_TRACKING_CODE: ACTIVE_CODE}, {CONF_TRACKING_CODE: DELIVERED_CODE}]
+    )
+    entry.add_to_hass(hass)
+    slept: list[float] = []
+
+    async def _record(seconds):
+        slept.append(seconds)
+
+    monkeypatch.setattr(coordinator_module, "REQUEST_SPACING_SECONDS", 7)
+    monkeypatch.setattr(coordinator_module.asyncio, "sleep", _record)
+    client = AsyncMock()
+    client.async_get_parcel.side_effect = lambda code, token=None: active_sample(code)
+    coordinator = BurdCoordinator(hass, client, entry)
+
+    await coordinator._async_update_data()
+
+    # Two parcels, so one pause, never one before the first request.
+    assert slept == [7]
+
+
+async def test_a_429_stops_the_remaining_parcels(hass):
+    """The limit is per caller, so the parcels left would only be refused too."""
+    entry = _entry_with(
+        [{CONF_TRACKING_CODE: ACTIVE_CODE}, {CONF_TRACKING_CODE: DELIVERED_CODE}]
+    )
+    entry.add_to_hass(hass)
+    client = AsyncMock()
+    client.async_get_parcel.side_effect = BurdApiError("HTTP 429", status_code=429)
+    coordinator = BurdCoordinator(hass, client, entry)
+
+    with pytest.raises(UpdateFailed):
+        await coordinator._async_update_data()
+
+    assert client.async_get_parcel.await_count == 1
 
 
 async def test_cache_only_poll_does_not_stamp_last_success(hass):

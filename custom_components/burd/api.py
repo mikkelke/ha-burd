@@ -231,7 +231,8 @@ class BurdApiClient:
 
         Keys are lower-cased status types (the list spells them camelCase,
         this endpoint PascalCase). Cached for the session; a failure returns
-        an empty dict and is retried on the next poll.
+        an empty dict and is retried on the next poll, except a 429, which
+        has to back off the whole poll.
         """
         cached = self._labels.get(customer_id)
         if cached is not None:
@@ -241,6 +242,8 @@ class BurdApiClient:
                 LABELS_API_URL, {"customerId": customer_id, "lang": self._language}
             )
         except (BurdApiError, aiohttp.ClientError, TimeoutError) as err:
+            if isinstance(err, BurdApiError) and err.status_code == 429:
+                raise
             _LOGGER.debug("Burd status labels unavailable: %s", err)
             return {}
         labels: dict[str, str] = {}

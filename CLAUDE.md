@@ -304,6 +304,14 @@ like a delivered one once `FINAL_GRACE_HOURS` (24 h) have passed since Burd
 set that status (`coordinator._final_codes`; a status without a timestamp
 counts from when it was first seen, `_final_seen`). It is also left out of
 the tier, so it never keeps the hub polling on its own. The grace covers a
+**Local divergence: the parcels are fetched one at a time.** Burd answers a
+quick run of lookups with a 429 that carries no `Retry-After`, so
+`_async_poll` awaits the parcels in sequence, `REQUEST_SPACING_SECONDS` apart,
+instead of gathering them; a cycle may take `parcel_count ×` that. A 429
+breaks the loop, since the limit is per caller and the parcels left would only
+be refused too. The labels lookup lets a 429 through for the same reason
+instead of swallowing it.
+
 status Burd corrects shortly after. Diagnostics count both sets under
 `skipped_from_fetch`.
 

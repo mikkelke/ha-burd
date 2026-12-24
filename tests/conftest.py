@@ -5,12 +5,21 @@ import sys
 import pytest
 from pytest_homeassistant_custom_component.plugins import hass  # noqa: F401
 
-from custom_components.burd import parcels
+from custom_components.burd import coordinator, parcels
 
 
 @pytest.fixture(autouse=True)
 def auto_enable_custom_integrations(enable_custom_integrations):
     """Make ``custom_components.burd`` loadable from config-flow / setup tests."""
+
+
+@pytest.fixture(autouse=True)
+def _no_request_spacing(monkeypatch):
+    """Drop the between-parcel pause so the suite doesn't sit and wait.
+
+    The one test that is about the spacing itself sets its own value.
+    """
+    monkeypatch.setattr(coordinator, "REQUEST_SPACING_SECONDS", 0)
 
 
 @pytest.fixture(autouse=True)

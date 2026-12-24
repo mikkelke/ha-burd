@@ -33,6 +33,7 @@ from .const import (
     MID_INTERVAL_MINUTES,
     QUIET_WINDOW_END_HOUR,
     QUIET_WINDOW_START_HOUR,
+    REQUEST_SPACING_SECONDS,
     STAGGER_MINUTES,
     ParcelStatus,
 )
@@ -336,19 +337,27 @@ class BurdCoordinator(DataUpdateCoordinator[list[dict]]):
         skipped = self._delivered_codes | self._final_codes
         codes_to_fetch = [code for code in codes if code not in skipped]
 
-        results = await asyncio.gather(
-            *(
-                self._client.async_get_parcel(code, tokens[code])
-                for code in codes_to_fetch
-            ),
-            return_exceptions=True,
-        )
+        # Spaced out rather than gathered: a burst is what earns the 429.
+        results: list[tuple[str, dict | BaseException | None]] = []
+        for code in codes_to_fetch:
+            if results:
+                await asyncio.sleep(REQUEST_SPACING_SECONDS)
+            try:
+                results.append(
+                    (code, await self._client.async_get_parcel(code, tokens[code]))
+                )
+            except Exception as err:  # noqa: BLE001 - re-raised per result below
+                results.append((code, err))
+                if isinstance(err, BurdApiError) and err.status_code == 429:
+                    # The limit is per caller, so the codes left would only add
+                    # refused requests.
+                    break
 
         raws_by_code: dict[str, dict] = {}
         errors = 0
         retry_afters: list[float] = []
         saw_429 = False
-        for code, result in zip(codes_to_fetch, results, strict=True):
+        for code, result in results:
             if isinstance(result, BaseException):
                 if not isinstance(result, (BurdApiError, aiohttp.ClientError)):
                     raise result

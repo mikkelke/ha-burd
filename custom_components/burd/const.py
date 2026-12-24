@@ -145,6 +145,11 @@ HOT_LOOKAHEAD_HOURS = 1
 # be corrected shortly after. It keeps polling this long after that status was
 # set, then it is skipped from the fetch like a delivered one.
 FINAL_GRACE_HOURS = 24
+# Burd answers a quick run of lookups with a 429 that carries no Retry-After,
+# so a cycle's parcels go one at a time, this far apart, instead of together.
+# A cycle is allowed to take parcel_count * this instead.
+REQUEST_SPACING_SECONDS = 3.0
+
 
 # Small, stable per-install offset added to every computed interval so
 # different installs don't all hit an anchor or tier boundary at the same
