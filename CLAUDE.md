@@ -66,7 +66,11 @@ drops a saved one; only an options-flow edit does.
 
 **Input.** A Min levering link, a burd.dk tracking link, `NUMBER/TOKEN`, a
 number or a bare token; every service takes the same forms. A token is looked
-up once before it is saved, and an unknown one is refused. A number is never
+up once before it is saved, and an unknown one is refused. A bare value that
+is not number-like cannot be told apart from an expired token, so when the
+token lookup does not know it (or fails) it is looked up once as a number and
+refused (`unknown_value`, or `cannot_connect` while the token lookup is down)
+unless Burd knows that number. A number is never
 looked up: Burd does not know it until the webshop registers the shipment,
 which is no reason to refuse it. A saved token is answered from the options,
 so editing and untracking keep working after the link expires.
@@ -242,8 +246,8 @@ The event title is `contents`, else `sender`, else the barcode fallback.
 
 This repo has no format regex either. Number-like input (digits, spaces,
 dashes) is stored as a number without a lookup; anything else is tried as a
-Min levering token first and kept as a number when Burd does not know it, so
-the token check never rejects a number.
+Min levering token first and kept as a number only when Burd knows that
+number, so an expired token never becomes a parcel stuck on `unknown`.
 
 In code-based carriers (account-based sources have no code entry),
 `valid_tracking_code` in `config_flow.py` accepts every non-empty code — no

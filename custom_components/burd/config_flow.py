@@ -8,6 +8,7 @@ import re
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
+import aiohttp
 from homeassistant.config_entries import (
     ConfigEntry,
     ConfigFlow,
@@ -149,17 +150,39 @@ async def async_resolve_input(
     try:
         info = await client.async_resolve_token(parsed.token)
     except BurdApiError as err:
+        if parsed.token_only:
+            return await _async_known_number(client, parsed.token, err)
         raise InvalidTrackingInput("cannot_connect") from err
     if info is None:
         if parsed.token_only:
-            code = normalize_tracking_code(parsed.token)
-            if valid_tracking_code(code):
-                return code, None
+            return await _async_known_number(client, parsed.token, None)
         raise InvalidTrackingInput("not_recognised")
     barcode = normalize_tracking_code(info.barcode)
     if parsed.number is not None and parsed.number != barcode:
         raise InvalidTrackingInput("token_mismatch")
     return barcode, parsed.token
+
+
+async def _async_known_number(
+    client: BurdApiClient, value: str, token_error: BurdApiError | None
+) -> tuple[str, None]:
+    """Accept a bare value that is not a token only if Burd knows it as a number.
+
+    It cannot be told apart from an expired token, so storing it unseen would
+    leave a parcel that never leaves ``unknown``.
+    """
+    code = normalize_tracking_code(value)
+    if not valid_tracking_code(code):
+        raise InvalidTrackingInput("invalid_tracking_code")
+    try:
+        statuses = await client.async_get_statuses(code)
+    except (BurdApiError, aiohttp.ClientError, TimeoutError) as err:
+        raise InvalidTrackingInput("cannot_connect") from token_error or err
+    if statuses is None:
+        raise InvalidTrackingInput(
+            "cannot_connect" if token_error is not None else "unknown_value"
+        )
+    return code, None
 
 
 async def async_resolve_known(

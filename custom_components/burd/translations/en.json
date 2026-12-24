@@ -75,6 +75,7 @@
       "invalid_tracking_code": "That does not look like a Burd shipment number or link.",
       "unsupported_link": "Only the Min levering link and the tracking link from Burd's website are supported.",
       "not_recognised": "Burd does not recognise that Min levering link. It may have expired; enter the shipment number instead.",
+      "unknown_value": "Burd knows neither a Min levering link nor a shipment number by that value. Check it, or add it again once the webshop has handed the parcel to Burd.",
       "token_mismatch": "That Min levering link belongs to another shipment number.",
       "cannot_connect": "Could not reach Burd. Try again later.",
       "already_tracked": "That parcel is already being tracked."

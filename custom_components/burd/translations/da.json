@@ -75,6 +75,7 @@
       "invalid_tracking_code": "Det ligner ikke et forsendelsesnummer eller link fra Burd.",
       "unsupported_link": "Kun Min levering-linket og sporingslinket fra Burds hjemmeside understøttes.",
       "not_recognised": "Burd genkender ikke det Min levering-link. Det kan være udløbet; indtast forsendelsesnummeret i stedet.",
+      "unknown_value": "Burd kender hverken et Min levering-link eller et forsendelsesnummer med den værdi. Tjek den, eller tilføj den igen, når webshoppen har givet pakken til Burd.",
       "token_mismatch": "Det Min levering-link hører til et andet forsendelsesnummer.",
       "cannot_connect": "Kunne ikke få forbindelse til Burd. Prøv igen senere.",
       "already_tracked": "Den pakke spores allerede."

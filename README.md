@@ -85,7 +85,7 @@ Then add parcels via the integration's **Configure** dialog, the [`burd.track_pa
 | The burd.dk tracking link, `https://burd.dk/track?code=<number>` | Status and history |
 | The 18-digit shipment number | Status and history |
 
-The Min levering link is looked up once when you add it, to learn its shipment number; a link Burd does not recognise (for example one that has expired) is refused, and you can enter the shipment number instead. A shipment number is never looked up first: Burd only knows it once the webshop has registered the shipment, until then it shows as `unknown`.
+The Min levering link is looked up once when you add it, to learn its shipment number; a link Burd does not recognise (for example one that has expired) is refused, and you can enter the shipment number instead. A shipment number is never looked up first: Burd only knows it once the webshop has registered the shipment, until then it shows as `unknown`. A value that is neither digits nor a link is checked with Burd as both a Min levering token and a shipment number, and refused when Burd knows it as neither.
 
 The link carries a token that opens your Min levering page, with your name, address and phone number. The integration stores it in its own options and uses it only to read the delivery window; it never appears in sensor attributes, events, logs or diagnostics. Home Assistant itself records the data of every service call, so a link passed to `burd.track_parcel` ends up in its database and automation traces too; add the parcel in the **Configure** dialog if you do not want that.
 

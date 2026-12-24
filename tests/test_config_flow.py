@@ -28,6 +28,7 @@ from custom_components.burd.const import (
 from .payloads import ACTIVE_CODE, DELIVERED_CODE, TOKEN
 
 RESOLVE = "custom_components.burd.api.BurdApiClient.async_resolve_token"
+STATUSES = "custom_components.burd.api.BurdApiClient.async_get_statuses"
 INFO = BurdTokenInfo(barcode=ACTIVE_CODE, time_window=None, company_name=None)
 
 
@@ -200,14 +201,73 @@ async def test_options_number_and_token_must_agree(hass):
     assert result["errors"] == {"base": "token_mismatch"}
 
 
-async def test_options_bare_value_unknown_as_token_is_kept_as_a_number(hass):
-    """Not every Burd number need be digits; a bad one just stays unknown."""
+async def test_options_bare_value_unknown_as_token_is_kept_as_a_known_number(hass):
+    """Not every Burd number need be digits."""
     entry = _hub([])
     entry.add_to_hass(hass)
-    with patch(RESOLVE, AsyncMock(return_value=None)):
+    with (
+        patch(RESOLVE, AsyncMock(return_value=None)),
+        patch(STATUSES, AsyncMock(return_value=[])) as statuses,
+    ):
+        result = await _submit(hass, entry, ["abc123"])
+    statuses.assert_awaited_once_with("ABC123")
+    assert result["type"] == "create_entry"
+    assert result["data"][CONF_PARCELS] == [{CONF_TRACKING_CODE: "ABC123"}]
+
+
+async def test_options_bare_value_unknown_as_token_and_number_is_refused(hass):
+    """An expired token on its own must not become a parcel stuck on unknown."""
+    entry = _hub([])
+    entry.add_to_hass(hass)
+    with (
+        patch(RESOLVE, AsyncMock(return_value=None)),
+        patch(STATUSES, AsyncMock(return_value=None)),
+    ):
+        result = await _submit(hass, entry, ["abc123"])
+    assert result["type"] == "form"
+    assert result["errors"] == {"base": "unknown_value"}
+
+
+async def test_options_bare_value_falls_back_to_number_when_token_lookup_fails(hass):
+    entry = _hub([])
+    entry.add_to_hass(hass)
+    with (
+        patch(RESOLVE, AsyncMock(side_effect=BurdApiError("ClientError"))),
+        patch(STATUSES, AsyncMock(return_value=[])),
+    ):
         result = await _submit(hass, entry, ["abc123"])
     assert result["type"] == "create_entry"
     assert result["data"][CONF_PARCELS] == [{CONF_TRACKING_CODE: "ABC123"}]
+
+
+@pytest.mark.parametrize(
+    "statuses",
+    [AsyncMock(return_value=None), AsyncMock(side_effect=BurdApiError("ClientError"))],
+)
+async def test_options_bare_value_unreachable_burd_is_reported(hass, statuses):
+    """With the token lookup down, an unknown number may still be a live token."""
+    entry = _hub([])
+    entry.add_to_hass(hass)
+    with (
+        patch(RESOLVE, AsyncMock(side_effect=BurdApiError("ClientError"))),
+        patch(STATUSES, statuses),
+    ):
+        result = await _submit(hass, entry, ["abc123"])
+    assert result["errors"] == {"base": "cannot_connect"}
+
+
+async def test_options_bare_value_that_normalises_to_nothing_is_refused(hass):
+    entry = _hub([])
+    entry.add_to_hass(hass)
+    with (
+        patch(RESOLVE, AsyncMock(return_value=None)),
+        patch(
+            "custom_components.burd.config_flow.normalize_tracking_code",
+            return_value="",
+        ),
+    ):
+        result = await _submit(hass, entry, ["abc123"])
+    assert result["errors"] == {"base": "invalid_tracking_code"}
 
 
 async def test_options_bad_line_is_refused(hass):
