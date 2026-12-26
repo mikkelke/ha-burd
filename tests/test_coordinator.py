@@ -680,11 +680,11 @@ async def test_user_contents_overlays_the_carrier_value(hass):
         data = await coordinator._async_update_data()
         assert data[0]["contents"] == "Carrier text"
 
-        coordinator.contents_store.async_set(ACTIVE_CODE, "Running shoes")
+        await coordinator.contents_store.async_set(ACTIVE_CODE, "Running shoes")
         data = await coordinator._async_update_data()
         assert data[0]["contents"] == "Running shoes"
 
-        coordinator.contents_store.async_set(ACTIVE_CODE, None)
+        await coordinator.contents_store.async_set(ACTIVE_CODE, None)
         data = await coordinator._async_update_data()
         assert data[0]["contents"] == "Carrier text"
 
@@ -696,7 +696,7 @@ async def test_user_contents_is_keyed_on_the_requested_code(hass):
     client = AsyncMock()
     client.async_get_parcel.return_value = active_sample("100000000000000777")
     coordinator = BurdCoordinator(hass, client, entry)
-    coordinator.contents_store.async_set(ACTIVE_CODE, "Running shoes")
+    await coordinator.contents_store.async_set(ACTIVE_CODE, "Running shoes")
 
     data = await coordinator._async_update_data()
 
@@ -709,7 +709,7 @@ async def test_user_contents_reaches_the_delivered_list_and_events(hass):
     entry.add_to_hass(hass)
     client = AsyncMock()
     coordinator = BurdCoordinator(hass, client, entry)
-    coordinator.contents_store.async_set(ACTIVE_CODE, "Running shoes")
+    await coordinator.contents_store.async_set(ACTIVE_CODE, "Running shoes")
     delivered = []
     hass.bus.async_listen(f"{DOMAIN}_parcel_delivered", lambda e: delivered.append(e))
 

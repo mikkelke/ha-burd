@@ -177,6 +177,8 @@ Every payload is the full normalised parcel plus the hub's `device_id`. Events a
 | `burd.untrack_parcel` | `tracking_code` | Stop tracking a shipment; takes the same forms |
 | `burd.update_contents` | `tracking_code`, `contents` | Set what is in a parcel, tracked or not; takes the same forms, and an empty `contents` clears it |
 
+Parcel descriptions are saved as soon as you change them. They survive a reload and are cleared when you remove the Burd integration.
+
 ## Examples
 
 Ready-to-paste automations and dashboard snippets live in [`examples/`](examples/), including tracking a new parcel straight from a dashboard.

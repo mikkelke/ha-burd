@@ -1,10 +1,5 @@
 """Tests for the contents helpers and the per-entry contents store."""
 
-from datetime import timedelta
-
-from homeassistant.util import dt as dt_util
-from pytest_homeassistant_custom_component.common import async_fire_time_changed
-
 from custom_components.burd.const import DOMAIN
 from custom_components.burd.contents import (
     CONTENTS_MAX_LEN,
@@ -65,22 +60,20 @@ async def test_store_starts_empty_and_sets_replaces_clears(hass):
     await store.async_load()
     assert store.get("EXAMPLE1") is None
 
-    assert store.async_set("example1", "  Running   shoes ") is True
+    assert await store.async_set("example1", "  Running   shoes ") is True
     assert store.get(" EXAMPLE1 ") == "Running shoes"
-    assert store.async_set("EXAMPLE1", "Running shoes") is False
-    assert store.async_set("EXAMPLE1", "Socks") is True
+    assert await store.async_set("EXAMPLE1", "Running shoes") is False
+    assert await store.async_set("EXAMPLE1", "Socks") is True
     assert store.get("EXAMPLE1") == "Socks"
-    assert store.async_set("EXAMPLE1", "  ") is True
+    assert await store.async_set("EXAMPLE1", "  ") is True
     assert store.get("EXAMPLE1") is None
-    assert store.async_set("EXAMPLE1", None) is False
+    assert await store.async_set("EXAMPLE1", None) is False
 
 
 async def test_store_persists_and_reloads(hass, hass_storage):
     store = ContentsStore(hass, "entry1")
     await store.async_load()
-    store.async_set("EXAMPLE1", "Running shoes")
-    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=5))
-    await hass.async_block_till_done()
+    await store.async_set("EXAMPLE1", "Running shoes")
 
     assert hass_storage[STORE_KEY]["version"] == 1
     assert hass_storage[STORE_KEY]["data"] == {"by_code": {"EXAMPLE1": "Running shoes"}}
@@ -112,7 +105,7 @@ async def test_store_drops_the_oldest_code_past_the_cap(hass):
     store = ContentsStore(hass, "entry1")
     await store.async_load()
     for number in range(CONTENTS_STORE_MAX_CODES + 1):
-        store.async_set(f"CODE{number}", f"Item {number}")
+        await store.async_set(f"CODE{number}", f"Item {number}")
 
     assert store.get("CODE0") is None
     assert store.get("CODE1") == "Item 1"
@@ -122,8 +115,7 @@ async def test_store_drops_the_oldest_code_past_the_cap(hass):
 async def test_store_remove_deletes_the_file(hass, hass_storage):
     store = ContentsStore(hass, "entry1")
     await store.async_load()
-    store.async_set("EXAMPLE1", "Running shoes")
-    await store._store.async_save(store._data_to_save())
+    await store.async_set("EXAMPLE1", "Running shoes")
     assert STORE_KEY in hass_storage
 
     await store.async_remove()
