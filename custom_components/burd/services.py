@@ -9,8 +9,7 @@ tracked or not.
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+import asyncio
 
 from homeassistant.config_entries import ConfigEntry, ConfigEntryState
 from homeassistant.core import HomeAssistant, ServiceCall
@@ -39,7 +38,11 @@ _TRACK_SCHEMA = vol.Schema(
     }
 )
 _UNTRACK_SCHEMA = vol.Schema({vol.Required(CONF_TRACKING_CODE): cv.string})
-_UPDATE_CONTENTS_SCHEMA = _TRACK_SCHEMA
+_SERVICES = {
+    SERVICE_TRACK_PARCEL: _TRACK_SCHEMA,
+    SERVICE_UNTRACK_PARCEL: _UNTRACK_SCHEMA,
+    SERVICE_UPDATE_CONTENTS: _TRACK_SCHEMA,
+}
 
 _INPUT_ERRORS = {
     "invalid_tracking_code": "That is not a Burd shipment number or link",
@@ -55,22 +58,59 @@ _INPUT_ERRORS = {
 }
 
 
-def _resolve_entry(hass: HomeAssistant) -> ConfigEntry:
-    """Return the single Burd hub, or raise when it is not set up."""
-    entries = hass.config_entries.async_entries(DOMAIN)
-    if not entries:
-        raise ServiceValidationError("Burd is not set up")
-    return entries[0]
+def _loaded_coordinator(entry: ConfigEntry) -> BurdCoordinator:
+    """Return the coordinator of a set-up entry, or raise when it is not loaded."""
+    if entry.state is not ConfigEntryState.LOADED:
+        raise ServiceValidationError("Burd is not loaded")
+    return entry.runtime_data.coordinator
 
 
-@asynccontextmanager
-async def _resolved_action(
-    hass: HomeAssistant, call: ServiceCall
-) -> AsyncIterator[tuple[ConfigEntry, str, str | None]]:
-    """Resolve outside the lock HA holds during entry reload and removal."""
+async def _apply(
+    call: ServiceCall, entry: ConfigEntry, code: str, token: str | None
+) -> None:
+    """Apply one resolved action while the entry is locked."""
+    if call.service == SERVICE_UNTRACK_PARCEL:
+        if entry.state is ConfigEntryState.LOADED:
+            store = entry.runtime_data.coordinator.contents_store
+        else:
+            store = ContentsStore(call.hass, entry.entry_id)
+            await store.async_load()
+        await store.async_set(code, None)
+    elif call.service == SERVICE_UPDATE_CONTENTS or CONF_CONTENTS in call.data:
+        coordinator = _loaded_coordinator(entry)
+        if await coordinator.contents_store.async_set(
+            code, call.data.get(CONF_CONTENTS)
+        ):
+            coordinator.async_reapply_contents()
+        if call.service == SERVICE_UPDATE_CONTENTS:
+            return
+
+    parcels = entry.options.get(CONF_PARCELS, [])
+    updated = [p for p in parcels if p[CONF_TRACKING_CODE] != code]
+    if call.service == SERVICE_TRACK_PARCEL:
+        existing = next((p for p in parcels if p[CONF_TRACKING_CODE] == code), None)
+        if existing is not None and (
+            token is None or existing.get(CONF_TOKEN) == token
+        ):
+            # A call without a link never drops a saved token.
+            return
+        updated.append(parcel_entry(code, token))
+    elif len(updated) == len(parcels):
+        return
+    call.hass.config_entries.async_update_entry(
+        entry, options={**entry.options, CONF_PARCELS: updated}
+    )
+
+
+async def _handle(call: ServiceCall) -> None:
+    """Resolve first, then serialize local changes with HA reload and removal."""
+    hass = call.hass
     try:
         parsed = parse_tracking_input(call.data[CONF_TRACKING_CODE])
-        entry = _resolve_entry(hass)
+        entries = hass.config_entries.async_entries(DOMAIN)
+        if not entries:
+            raise ServiceValidationError("Burd is not set up")
+        entry = entries[0]
         if call.service == SERVICE_UPDATE_CONTENTS or CONF_CONTENTS in call.data:
             _loaded_coordinator(entry)
         code, token = await async_resolve_known(
@@ -84,20 +124,18 @@ async def _resolved_action(
     async with entry.setup_lock:
         if hass.config_entries.async_get_entry(entry.entry_id) is not entry:
             raise ServiceValidationError("Burd is not set up")
-        yield entry, code, token
-
-
-def _loaded_coordinator(entry: ConfigEntry) -> BurdCoordinator:
-    """Return the coordinator of a set-up entry, or raise when it is not loaded."""
-    if entry.state is not ConfigEntryState.LOADED:
-        raise ServiceValidationError("Burd is not loaded")
-    return entry.runtime_data.coordinator
-
-
-async def _set_contents(entry: ConfigEntry, code: str, text: str | None) -> None:
-    coordinator = _loaded_coordinator(entry)
-    if await coordinator.contents_store.async_set(code, text):
-        coordinator.async_reapply_contents()
+        # A cancelled caller cannot stop an executor write. Keep HA's removal
+        # lock until the local change finishes, even if the script stops.
+        task = hass.async_create_task(_apply(call, entry, code, token))
+        cancelled = None
+        while not task.done():
+            try:
+                await asyncio.shield(task)
+            except asyncio.CancelledError as err:
+                cancelled = err
+        task.result()
+        if cancelled is not None:
+            raise cancelled
 
 
 def async_setup_services(hass: HomeAssistant) -> None:
@@ -105,63 +143,12 @@ def async_setup_services(hass: HomeAssistant) -> None:
     if hass.services.has_service(DOMAIN, SERVICE_TRACK_PARCEL):
         return
 
-    async def _track(call: ServiceCall) -> None:
-        async with _resolved_action(hass, call) as (entry, code, token):
-            if CONF_CONTENTS in call.data:
-                await _set_contents(entry, code, call.data[CONF_CONTENTS])
-
-            parcels = entry.options.get(CONF_PARCELS, [])
-            existing = next((p for p in parcels if p[CONF_TRACKING_CODE] == code), None)
-            if existing is not None and (
-                token is None or existing.get(CONF_TOKEN) == token
-            ):
-                # A call without a link never drops a saved token.
-                return
-            updated = [p for p in parcels if p[CONF_TRACKING_CODE] != code]
-            updated.append(parcel_entry(code, token))
-            hass.config_entries.async_update_entry(
-                entry, options={**entry.options, CONF_PARCELS: updated}
-            )
-
-    async def _untrack(call: ServiceCall) -> None:
-        async with _resolved_action(hass, call) as (entry, code, _):
-            if entry.state is ConfigEntryState.LOADED:
-                store = entry.runtime_data.coordinator.contents_store
-            else:
-                store = ContentsStore(hass, entry.entry_id)
-                await store.async_load()
-            await store.async_set(code, None)
-            current = entry.options.get(CONF_PARCELS, [])
-            kept = [p for p in current if p[CONF_TRACKING_CODE] != code]
-            if len(kept) != len(current):
-                hass.config_entries.async_update_entry(
-                    entry, options={**entry.options, CONF_PARCELS: kept}
-                )
-
-    async def _update_contents(call: ServiceCall) -> None:
-        async with _resolved_action(hass, call) as (entry, code, _):
-            await _set_contents(entry, code, call.data.get(CONF_CONTENTS))
-
-    hass.services.async_register(
-        DOMAIN, SERVICE_TRACK_PARCEL, _track, schema=_TRACK_SCHEMA
-    )
-    hass.services.async_register(
-        DOMAIN, SERVICE_UNTRACK_PARCEL, _untrack, schema=_UNTRACK_SCHEMA
-    )
-    hass.services.async_register(
-        DOMAIN,
-        SERVICE_UPDATE_CONTENTS,
-        _update_contents,
-        schema=_UPDATE_CONTENTS_SCHEMA,
-    )
+    for service, schema in _SERVICES.items():
+        hass.services.async_register(DOMAIN, service, _handle, schema=schema)
 
 
 def async_unload_services(hass: HomeAssistant) -> None:
     """Remove the Burd services (single-entry integration, so on unload)."""
-    for service in (
-        SERVICE_TRACK_PARCEL,
-        SERVICE_UNTRACK_PARCEL,
-        SERVICE_UPDATE_CONTENTS,
-    ):
+    for service in _SERVICES:
         if hass.services.has_service(DOMAIN, service):
             hass.services.async_remove(DOMAIN, service)

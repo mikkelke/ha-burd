@@ -71,17 +71,17 @@ class ContentsStore:
         """Set, replace or (with ``None``) clear a value; True when it changed."""
         key = normalize_code(code)
         cleaned = clean_contents(text)
+        if self._by_code.get(key) == cleaned:
+            return False
+        updated = self._by_code.copy()
         if cleaned is None:
-            if key not in self._by_code:
-                return False
-            del self._by_code[key]
+            del updated[key]
         else:
-            if self._by_code.get(key) == cleaned:
-                return False
-            self._by_code[key] = cleaned
-            while len(self._by_code) > CONTENTS_STORE_MAX_CODES:
-                del self._by_code[next(iter(self._by_code))]
-        await self._store.async_save({"by_code": dict(self._by_code)})
+            updated[key] = cleaned
+            while len(updated) > CONTENTS_STORE_MAX_CODES:
+                del updated[next(iter(updated))]
+        await self._store.async_save({"by_code": updated})
+        self._by_code = updated
         return True
 
     async def async_remove(self) -> None:

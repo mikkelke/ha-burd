@@ -1,11 +1,13 @@
 """Tests for the contents action, the track_parcel field and the store lifecycle."""
 
+import asyncio
 from datetime import timedelta
+import threading
 from unittest.mock import AsyncMock, patch
 
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.exceptions import ServiceValidationError
-from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers import entity_registry as er, storage
 from homeassistant.helpers.event import async_track_state_change_event
 from homeassistant.util import dt as dt_util
 import pytest
@@ -341,25 +343,35 @@ class TestOnDiskContents:
 
         assert not path.exists()
 
+    async def test_cancel_during_write_keeps_removal_waiting(self, hass, tmp_path):
+        entry = await _setup(hass)
+        path = tmp_path / ".storage" / (STORE_KEY % entry.entry_id)
+        started = asyncio.Event()
+        release = threading.Event()
+        write = storage.write_utf8_file
 
-async def test_removal_waits_for_an_in_flight_save(hass, hass_storage):
-    entry = await _setup(hass)
-    store = entry.runtime_data.coordinator.contents_store._store
-    save = store.async_save
-    removal = None
+        def pause_write(filename, *args, **kwargs):
+            if str(filename) == str(path):
+                hass.loop.call_soon_threadsafe(started.set)
+                assert release.wait(5)
+            write(filename, *args, **kwargs)
 
-    async def remove_during_save(data):
-        nonlocal removal
-        removal = hass.async_create_task(
-            hass.config_entries.async_remove(entry.entry_id)
-        )
-        assert entry.state is ConfigEntryState.LOADED
-        await save(data)
-
-    with patch.object(store, "async_save", side_effect=remove_during_save):
-        await _update_without_time_skip(hass)
-    await removal
-    assert STORE_KEY % entry.entry_id not in hass_storage
+        with patch.object(storage, "write_utf8_file", new=pause_write):
+            update = hass.async_create_task(_update_without_time_skip(hass))
+            try:
+                await asyncio.wait_for(started.wait(), 5)
+                update.cancel()
+                await asyncio.sleep(0)
+                removal = hass.async_create_task(
+                    hass.config_entries.async_remove(entry.entry_id)
+                )
+                assert entry.state is ConfigEntryState.LOADED
+            finally:
+                release.set()
+            with pytest.raises(asyncio.CancelledError):
+                await update
+            await removal
+        assert not path.exists()
 
 
 async def test_a_contents_change_alone_fires_no_event(hass):
