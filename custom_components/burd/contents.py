@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 
-from homeassistant.core import HomeAssistant, callback
+from homeassistant.core import HomeAssistant
 from homeassistant.helpers.storage import Store
 
 from .const import DOMAIN
@@ -67,27 +67,22 @@ class ContentsStore:
         """Return the value for ``code``, or ``None``."""
         return self._by_code.get(normalize_code(code))
 
-    @callback
-    def async_set(self, code: object, text: str | None) -> bool:
+    async def async_set(self, code: object, text: str | None) -> bool:
         """Set, replace or (with ``None``) clear a value; True when it changed."""
         key = normalize_code(code)
         cleaned = clean_contents(text)
+        if self._by_code.get(key) == cleaned:
+            return False
+        updated = self._by_code.copy()
         if cleaned is None:
-            if key not in self._by_code:
-                return False
-            del self._by_code[key]
+            del updated[key]
         else:
-            if self._by_code.get(key) == cleaned:
-                return False
-            self._by_code[key] = cleaned
-            while len(self._by_code) > CONTENTS_STORE_MAX_CODES:
-                del self._by_code[next(iter(self._by_code))]
-        self._store.async_delay_save(self._data_to_save, 1)
+            updated[key] = cleaned
+            while len(updated) > CONTENTS_STORE_MAX_CODES:
+                del updated[next(iter(updated))]
+        await self._store.async_save({"by_code": updated})
+        self._by_code = updated
         return True
-
-    @callback
-    def _data_to_save(self) -> dict[str, dict[str, str]]:
-        return {"by_code": dict(self._by_code)}
 
     async def async_remove(self) -> None:
         """Delete the file; used when the config entry is removed."""

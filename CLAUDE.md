@@ -379,7 +379,10 @@ into public issues.
 - **Storage** is one `Store` per config entry (`ContentsStore`, key
   `<domain>.contents.<entry_id>`, 200 codes, oldest dropped first). Nothing goes
   into `options`, so the options flow, its reload and any migration are never
-  involved. `untrack_parcel` drops a code's value, `async_remove_entry` the file.
+  involved. Resolve codes before taking `entry.setup_lock`, then check the entry
+  still exists and await each changed value's save under the lock. This keeps
+  writes ordered with reload and removal. A call may wait for setup to finish.
+  `untrack_parcel` drops a code's value and `async_remove_entry` removes the file.
 - **Capability**: declare `"contents"` in `CAPABILITIES` only where the carrier
   itself fills it (a user label counts); user-supplied text alone is not one.
   A carrier's generic text ("Consumer goods") maps to `None`: pass a

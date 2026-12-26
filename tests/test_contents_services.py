@@ -1,14 +1,17 @@
 """Tests for the contents action, the track_parcel field and the store lifecycle."""
 
+import asyncio
 from datetime import timedelta
+import threading
 from unittest.mock import AsyncMock, patch
 
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.exceptions import ServiceValidationError
-from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers import entity_registry as er, storage
 from homeassistant.helpers.event import async_track_state_change_event
 from homeassistant.util import dt as dt_util
 import pytest
+from pytest_homeassistant_custom_component import common
 from pytest_homeassistant_custom_component.common import (
     MockConfigEntry,
     async_fire_time_changed,
@@ -185,15 +188,18 @@ async def test_update_contents_rejects_an_empty_code(hass):
         await _call(hass, "update_contents", {CONF_TRACKING_CODE: ""})
 
 
-async def test_update_contents_needs_a_loaded_entry(hass):
+@pytest.mark.parametrize("service", ["track_parcel", "update_contents"])
+async def test_setting_contents_needs_a_loaded_entry_before_lookup(hass, service):
     entry = await _setup(hass)
     entry.mock_state(hass, ConfigEntryState.SETUP_RETRY)
-    with pytest.raises(ServiceValidationError):
+    with (
+        patch(f"{CLIENT}.async_resolve_token") as resolve,
+        pytest.raises(ServiceValidationError, match="not loaded"),
+    ):
         await _call(
-            hass,
-            "update_contents",
-            {CONF_TRACKING_CODE: ACTIVE_CODE, "contents": "Running shoes"},
+            hass, service, {CONF_TRACKING_CODE: TOKEN, "contents": "Running shoes"}
         )
+    resolve.assert_not_called()
 
 
 async def test_track_parcel_stores_contents_for_a_new_code(hass):
@@ -269,24 +275,24 @@ async def test_untrack_parcel_drops_the_contents(hass):
     assert entry.options[CONF_PARCELS] == []
 
 
-async def test_untrack_while_not_loaded_forgets_the_contents(hass, hass_storage):
-    entry = await _setup(hass, [ACTIVE_CODE])
-    await _call(
-        hass,
+async def _update_without_time_skip(hass):
+    await hass.services.async_call(
+        DOMAIN,
         "update_contents",
         {CONF_TRACKING_CODE: ACTIVE_CODE, "contents": "Running shoes"},
+        blocking=True,
     )
-    store = entry.runtime_data.coordinator.contents_store
-    await store._store.async_save(store._data_to_save())
+
+
+async def test_untrack_while_not_loaded_forgets_the_contents(hass, hass_storage):
+    entry = await _setup(hass, [ACTIVE_CODE])
+    await _update_without_time_skip(hass)
     key = STORE_KEY % entry.entry_id
 
     entry.mock_state(hass, ConfigEntryState.SETUP_RETRY)
     await hass.services.async_call(
         DOMAIN, "untrack_parcel", {CONF_TRACKING_CODE: ACTIVE_CODE}, blocking=True
     )
-    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=60))
-    await hass.async_block_till_done()
-
     assert entry.options[CONF_PARCELS] == []
     assert "Running shoes" not in str(hass_storage[key])
 
@@ -301,43 +307,71 @@ async def test_untrack_while_not_loaded_forgets_the_contents(hass, hass_storage)
     assert _contents(entry, ACTIVE_CODE) is None
 
 
-async def test_a_stored_value_survives_a_restart_of_the_entry(hass, hass_storage):
+async def test_a_stored_value_survives_a_restart_of_the_entry(hass):
     entry = await _setup(hass, [ACTIVE_CODE])
-    await _call(
-        hass,
-        "update_contents",
-        {CONF_TRACKING_CODE: ACTIVE_CODE, "contents": "Running shoes"},
-    )
-    await entry.runtime_data.coordinator.contents_store._store.async_save(
-        entry.runtime_data.coordinator.contents_store._data_to_save()
-    )
-
-    assert await hass.config_entries.async_unload(entry.entry_id)
+    await _update_without_time_skip(hass)
     with patch(
         f"{CLIENT}.async_get_parcel", new=AsyncMock(return_value=active_sample())
     ):
-        assert await hass.config_entries.async_setup(entry.entry_id)
+        assert await hass.config_entries.async_reload(entry.entry_id)
         await hass.async_block_till_done()
 
     assert _contents(entry, ACTIVE_CODE) == "Running shoes"
 
 
-async def test_removing_the_entry_removes_its_store(hass, hass_storage):
-    entry = await _setup(hass, [ACTIVE_CODE])
-    await _call(
-        hass,
-        "update_contents",
-        {CONF_TRACKING_CODE: ACTIVE_CODE, "contents": "Running shoes"},
-    )
-    store = entry.runtime_data.coordinator.contents_store
-    await store._store.async_save(store._data_to_save())
-    key = STORE_KEY % entry.entry_id
-    assert key in hass_storage
+class TestOnDiskContents:
+    @pytest.fixture
+    def hass_config_dir(self, tmp_path):
+        return str(tmp_path)
 
-    await hass.config_entries.async_remove(entry.entry_id)
-    await hass.async_block_till_done()
+    @pytest.fixture
+    def hass_storage(self, tmp_path, monkeypatch):
+        """Keep the real Store and redirect older plugins without hass_config_dir."""
+        monkeypatch.setattr(
+            common, "get_test_config_dir", lambda *parts: str(tmp_path.joinpath(*parts))
+        )
 
-    assert key not in hass_storage
+    async def test_removing_the_entry_removes_its_store(self, hass, tmp_path):
+        entry = await _setup(hass, [ACTIVE_CODE])
+        path = tmp_path / ".storage" / (STORE_KEY % entry.entry_id)
+        await _update_without_time_skip(hass)
+        assert path.exists()
+
+        await hass.config_entries.async_remove(entry.entry_id)
+        async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=5))
+        await hass.async_block_till_done()
+
+        assert not path.exists()
+
+    async def test_cancel_during_write_keeps_removal_waiting(self, hass, tmp_path):
+        entry = await _setup(hass)
+        path = tmp_path / ".storage" / (STORE_KEY % entry.entry_id)
+        started = asyncio.Event()
+        release = threading.Event()
+        write = storage.write_utf8_file
+
+        def pause_write(filename, *args, **kwargs):
+            if str(filename) == str(path):
+                hass.loop.call_soon_threadsafe(started.set)
+                assert release.wait(5)
+            write(filename, *args, **kwargs)
+
+        with patch.object(storage, "write_utf8_file", new=pause_write):
+            update = hass.async_create_task(_update_without_time_skip(hass))
+            try:
+                await asyncio.wait_for(started.wait(), 5)
+                update.cancel()
+                await asyncio.sleep(0)
+                removal = hass.async_create_task(
+                    hass.config_entries.async_remove(entry.entry_id)
+                )
+                assert entry.state is ConfigEntryState.LOADED
+            finally:
+                release.set()
+            with pytest.raises(asyncio.CancelledError):
+                await update
+            await removal
+        assert not path.exists()
 
 
 async def test_a_contents_change_alone_fires_no_event(hass):

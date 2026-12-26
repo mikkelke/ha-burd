@@ -110,6 +110,59 @@ async def test_track_unknown_link_is_refused(hass):
     assert entry.options[CONF_PARCELS] == []
 
 
+@pytest.mark.parametrize(
+    "service", ["track_parcel", "untrack_parcel", "update_contents"]
+)
+async def test_unknown_value_is_refused_without_echoing_it(hass, service):
+    await _setup(hass)
+    with (
+        patch(RESOLVE, return_value=None),
+        patch(
+            "custom_components.burd.api.BurdApiClient.async_get_statuses",
+            return_value=None,
+        ),
+        pytest.raises(ServiceValidationError, match="knows neither") as error,
+    ):
+        await _call(hass, service, "unknown123")
+    assert "unknown123" not in str(error.value).lower()
+
+
+async def test_track_preserves_parcels_added_during_lookup(hass):
+    entry = await _setup(hass)
+
+    async def resolve(token):
+        await _call(hass, "track_parcel", DELIVERED_CODE)
+        return INFO
+
+    with patch(RESOLVE, side_effect=resolve):
+        await _call(hass, "track_parcel", LINK)
+
+    assert entry.options[CONF_PARCELS] == [
+        {CONF_TRACKING_CODE: DELIVERED_CODE},
+        {CONF_TRACKING_CODE: ACTIVE_CODE, CONF_TOKEN: TOKEN},
+    ]
+
+
+async def test_removal_during_lookup_prevents_a_late_write(hass, hass_storage):
+    entry = await _setup(hass)
+
+    async def resolve(token):
+        await hass.config_entries.async_remove(entry.entry_id)
+        return INFO
+
+    with (
+        patch(RESOLVE, side_effect=resolve),
+        pytest.raises(ServiceValidationError, match="not set up"),
+    ):
+        await hass.services.async_call(
+            DOMAIN,
+            "update_contents",
+            {CONF_TRACKING_CODE: LINK, "contents": "Running shoes"},
+            blocking=True,
+        )
+    assert f"{DOMAIN}.contents.{entry.entry_id}" not in hass_storage
+
+
 async def test_track_link_while_burd_is_unreachable(hass):
     await _setup(hass)
     with (
